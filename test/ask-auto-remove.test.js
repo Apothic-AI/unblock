@@ -289,6 +289,30 @@ test('SSH-origin asks outlive their transport, including explicit PID bodies', a
   }
 })
 
+test('a pi lane is a verified lifecycle owner, and a non-agent name still is not', async () => {
+  const probe = processProbe('local')
+  const { daemon, base } = await daemonWith({})
+  const seat = sleeper()
+  paneMember('w5H:pPi', seat.pid)
+  try {
+    const ask = await file(base, decision('Choose the pi lane report title'), {
+      agent: 'pi', pane_id: 'w5H:pPi', pid: seat.pid,
+    })
+    assert.equal(ask.origin.pid_verified, true, 'a pi lane runs node, so the agent set must accept pi')
+    assert.equal(ask.origin.pid, seat.pid)
+    assert.ok(ask.origin.pid_start)
+    // The other branch: the same process, claimed by a name that is not an agent.
+    const notAgent = await file(base, decision('Choose the other pi report title'), {
+      agent: 'bash', pane_id: 'w5H:pPi', pid: seat.pid,
+    })
+    assert.equal(notAgent.origin.pid, undefined, 'a shell name never owns lifecycle')
+  } finally {
+    await seat.stop()
+    await daemon.close()
+    probe.restore()
+  }
+})
+
 test('only verified pane agents own lifecycle; overrides work and SSH keep relinquishes PID ownership', async () => {
   const probe = processProbe('local')
   const { daemon, base } = await daemonWith({})

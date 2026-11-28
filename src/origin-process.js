@@ -3,7 +3,12 @@ import { basename } from 'node:path'
 import { promptPane } from './pane-notice.js'
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'env', 'timeout', 'nohup', 'xargs', 'time'])
-const AGENTS = new Set(['herdr', 'codex', 'claude', 'hermes', 'opencode', 'aider'])
+// `pi` runs as a node process (`comm` is `node`), so a pi lane is accepted only
+// through the node/python branch below, which requires its agent id to appear in
+// this set. It was missing, and the consequence was total: verifiedOrigin refused
+// every pi origin, so no pi ask was ever armed and no finished-origin wake ever
+// fired. Measured 2026-11-28: 40 asks in the store, 0 pid_verified, 0 routed.
+const AGENTS = new Set(['herdr', 'codex', 'claude', 'hermes', 'opencode', 'aider', 'pi'])
 
 function ancestry(pid) {
   const parents = []
