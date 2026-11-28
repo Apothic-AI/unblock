@@ -67,6 +67,13 @@ For installs outside the plugin root (cases 1 and 2), the shipped app
 directory, so `plugin/open-page.js` derives the module's absolute entry from where the
 binary lives and passes it as `UNBLOCK_PIXEL_MODULE`.
 
+The entry pixel is handed is `plugin/pixel-app.cjs`, a CJS shim that hands off to
+`plugin/pixel-app.mjs` through dynamic `import()`. pixel's own bootstrap loads its app
+with `require()` (`dist/bootstrap.js`), and `require()` cannot load an ESM graph with
+top-level await — every open used to die with `ERR_REQUIRE_ASYNC_MODULE` before rendering.
+The shim works on every Node the fleet runs; relying on `require(esm)` would depend on a
+Node minor. The real app stays ESM.
+
 `UNBLOCK_PIXEL_REPORT=<file>` makes the app append every key it receives, the engine
 geometry it chose and every page change to that file — that is how the renderer claim
 (`renderer: "kitty"`) is checked rather than assumed.
@@ -157,20 +164,28 @@ invented:
 | split | `pane.split {direction:"right", target_pane_id:$HERDR_PANE_ID, cwd, focus:false}` → `{pane:{pane_id}}` | `herdr pane split --current --direction right --cwd … --no-focus` |
 | wait | `pane.read {pane_id, source:"recent", lines:5}` until the shell draws, ~2.5 s at most | readiness is inside `herdr pane run` |
 | run | `pane.send_input {pane_id, text, keys:["Enter"]}` | `herdr pane run <pane-id> <command>` |
+| check | `pane.process_info {pane_id}` → `foreground_processes[].cmdline` contains the app; `pane.read` for the crash banner | `herdr pane process-info --pane <id>` |
 
 `pane.read` before the command is not decorative: `pane.split` returns as soon as the pane
 exists, and text typed before the shell's line discipline is live goes nowhere. After twelve
 unsuccessful reads the command is sent anyway — a slow prompt is not a reason to lose it.
 
-The command is the spike's, unchanged, shell-quoted:
+The command is the spike's, unchanged, shell-quoted (the entry is the CJS shim):
 
 ```
-<node> <pixel> <plugin/pixel-app.mjs> -- <page-url>
+<node> <pixel> <plugin/pixel-app.cjs> -- <page-url>
 ```
 
 Failure handling: a failed split prints the URL in the footer. A split that succeeds but
 whose `pane.send_input` fails **closes the new pane** (`pane.close`) before printing the
 URL — an empty shell pane beside the queue is worse than no pane. Nothing fails silently.
+
+Sending the command is not the same as rendering the page, so after the send the launcher
+probes, boundedly (7 × 200 ms), for evidence that pixel is the pane's foreground process
+(`pane.process_info`), that its own report line appeared, or that it crashed. A crash —
+the `pixel crashed` banner, an `ERR_*` line, a missing module — **closes the pane** and
+returns the reason, so the footer prints the link plus what went wrong. A pane that is
+merely slow is never closed: a crash is concluded only from positive evidence.
 
 ## What a person does in the pane, and what is honest about it
 

@@ -4,6 +4,7 @@ import { openSync, closeSync, statSync, unlinkSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir, hostname } from 'node:os'
 import { validScopeHost } from './scope-doc.js'
+import { deliverNotice, noticeRecipient } from './rooms-notice.js'
 
 export function promptPane(args) {
   return new Promise((resolve, reject) => {
@@ -76,19 +77,49 @@ export async function guardedAnswerNotice(pane, ticket) {
 export async function recheckNotice(ask, afterMs = 30 * 60 * 1000) {
   const age = afterMs < 3600000 ? `${Math.max(1, Math.round(afterMs / 60000))} min` : `${Math.round(afterMs / 3600000)} h`
   const text = `[unblock ${ask.ticket}] "${ask.title}" has waited ${age} for Alex. If it is still needed, run: unblock keep ${ask.ticket}. If it is handled or moot, close it with unblock_cancel (or: unblock close ${ask.ticket} <reason>). If his past answers settle it, quote his answer and its date in the note.`
-  return postNotice(ask.origin.pane_id, 'unblock-recheck', text)
+  return postNotice(ask, 'unblock-recheck', text)
 }
 
 export async function originFinishedNotice(ask) {
   const answers = ask.fields.filter((field) => Object.hasOwn(ask.answers, field.name)).map((field) =>
     field.type === 'secret' ? `${field.label}: (secret; collect with unblock_check ${ask.ticket})` : `${field.label}: ${typeof ask.answers[field.name] === 'string' ? ask.answers[field.name] : JSON.stringify(ask.answers[field.name])}`)
   const text = `[unblock ${ask.ticket}] Alex answered "${ask.title}" after the lane that filed it finished (origin finished; act or drop): ${answers.join('; ')}`.slice(0, 700)
-  return postNotice(ask.origin.pane_id, 'unblock-origin-finished', text)
+  return postNotice(ask, 'unblock-origin-finished', text)
 }
 
-function postNotice(pane, topic, text) {
+/**
+ * Send one notice to the lane that filed the ask.
+ *
+ * The fleet has no `lane-post` binary, so spawning one is why an answer to a
+ * finished origin was stored and nobody was told. pi-rooms is the transport
+ * that exists: the notice becomes a message in that lane's inbox, where it
+ * waits for the lane's next session — the semantics a finished origin needs.
+ *
+ * `UNBLOCK_LANE_POST_BIN` remains an explicit operator override: when it is set,
+ * that binary is used exactly as before. It is unset in this fleet (there is
+ * nothing to point at), so the default route is pi-rooms.
+ *
+ * Never throws into the answer path: the answer is already saved, and the worst
+ * case here is an honest failure outcome plus one log line naming what is
+ * missing.
+ */
+async function postNotice(ask, topic, text) {
+  const pane = ask?.origin?.pane_id
+  const override = process.env.UNBLOCK_LANE_POST_BIN
+  if (override) return postLane(override, pane, topic, text)
+  const recipient = noticeRecipient(ask)
+  if (!recipient) {
+    console.error(`unblock: ${topic} for ${ask?.ticket ?? 'an ask'} not delivered: no pi-rooms recipient (lane_name=${ask?.origin?.lane_name ?? '-'}; pane ${pane ?? '-'} has no registration)`)
+    return 'no-recipient'
+  }
+  return deliverNotice({ to: recipient.name, topic, text })
+}
+
+/** The explicit-override path: spawn the binary the operator named. */
+function postLane(bin, pane, topic, text) {
+  if (!pane) return Promise.resolve('no-recipient')
   return new Promise((resolve) => {
-    const child = spawn(process.env.UNBLOCK_LANE_POST_BIN || 'lane-post',
+    const child = spawn(bin,
       ['post', '--to', pane, '--from', 'unblock', '--kind', 'task',
         '--topic', topic, '--wake', 'auto', text],
       { stdio: 'ignore' })

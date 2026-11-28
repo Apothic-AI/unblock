@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,6 +28,9 @@ import { bootFixtureDaemon } from './helpers/tui-fixture.mjs'
 const ROOT = new URL('..', import.meta.url).pathname
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const dir = () => mkdtempSync(join(tmpdir(), 'unblock-open-page-'))
+// The launcher's post-send verification window is bounded at 200 ms x 7. Pin the
+// number here so a change that lengthens the happy path fails this file.
+const VERIFY_POLLS = 7
 
 // ---------------------------------------------------------------- unit tests
 
@@ -184,6 +187,11 @@ test('the split is herdr pane.split + pane.send_input, on the exact URL', async 
     calls.push({ method, params })
     if (method === 'pane.split') return { pane: { pane_id: 'w1:p9' } }
     if (method === 'pane.read') return { text: '~ $' }
+    if (method === 'pane.process_info') {
+      return { process_info: { pane_id: 'w1:p9', shell_pid: 1, foreground_processes: [
+        { pid: 4242, name: 'node', cmdline: '/usr/bin/node /opt/pixel /p/app.mjs -- http://h/u/t/api/asks/x/page' },
+      ] } }
+    }
     return {}
   }
   const url = 'http://127.0.0.1:4321/u/tok/api/asks/ub_abc/page'
@@ -195,13 +203,18 @@ test('the split is herdr pane.split + pane.send_input, on the exact URL', async 
   assert.equal(result.paneId, 'w1:p9')
   // The shell in the new pane has to be drawn before text is typed into it, so a
   // read sits between the split and the command (`herdr pane run` does the same).
+  // After the send, one process-info call proves pixel is the foreground process:
+  // sending input is not the same thing as rendering the page.
   assert.deepEqual(calls, [
     { method: 'pane.split', params: { direction: 'right', target_pane_id: 'w1:p1', cwd: '/w', focus: false } },
     { method: 'pane.read', params: { pane_id: 'w1:p9', source: 'recent', lines: 5 } },
     { method: 'pane.send_input', params: { pane_id: 'w1:p9', text: '/usr/bin/node /opt/pixel /p/app.mjs -- ' + url, keys: ['Enter'] } },
+    { method: 'pane.process_info', params: { pane_id: 'w1:p9' } },
   ])
-  // The shipped pixel app is what runs unless a caller says otherwise.
-  assert.equal(PIXEL_APP.endsWith('/plugin/pixel-app.mjs'), true)
+  // The shipped pixel app is what runs unless a caller says otherwise: a CJS
+  // shim, because pixel's own bootstrap loads the app with require() and the
+  // real app is ESM with top-level await.
+  assert.equal(PIXEL_APP.endsWith('/plugin/pixel-app.cjs'), true)
 })
 
 test('a cold pane is waited for, a silent one is still used', async () => {
@@ -222,7 +235,8 @@ test('a cold pane is waited for, a silent one is still used', async () => {
     rpc: readsThenPrompt, pause: async () => {},
   })
   assert.equal(waited.ok, true)
-  assert.equal(reads.length, 3, 'the send waits for output, tolerating a refused read')
+  // 3 reads before the send, then the bounded verification window's reads.
+  assert.equal(reads.length, 3 + VERIFY_POLLS, 'the send waits for output, tolerating a refused read')
 
   // A pane that never speaks is not a failure: after the attempts, send anyway.
   let reads2 = 0
@@ -236,7 +250,8 @@ test('a cold pane is waited for, a silent one is still used', async () => {
     pause: async () => {},
   })
   assert.equal(silent.ok, true)
-  assert.equal(reads2, 12, 'bounded: twelve attempts, then the command goes in')
+  // 12 readiness reads, then 7 verification reads: both loops are bounded.
+  assert.equal(reads2, 12 + VERIFY_POLLS, 'bounded: twelve readiness attempts, seven verification polls')
 })
 
 test('a failed split or command reports it, and never leaves an empty pane behind', async () => {
@@ -272,6 +287,98 @@ test('a failed split or command reports it, and never leaves an empty pane behin
   const noPixel = await openPagePane({ url: 'http://h/page', pixel: null, rpc: async () => { throw new Error('must not be called') } })
   assert.equal(noPixel.ok, false)
   assert.match(noPixel.error, /pixel is not installed/)
+})
+
+test('the app entry is a CJS shim for the ESM app pixel cannot require', () => {
+  // Measured cause of swarm-swk: pixel's bootstrap loads its app with
+  // require(path.resolve(entry)), and plugin/pixel-app.mjs has genuine top-level
+  // await, so every open died with ERR_REQUIRE_ASYNC_MODULE before it rendered.
+  // The shim is CJS and hands off through dynamic import() — supported on every
+  // Node the fleet runs, unlike require(esm), which depends on a Node minor.
+  assert.equal(PIXEL_APP.endsWith('/plugin/pixel-app.cjs'), true)
+  assert.ok(existsSync(PIXEL_APP), 'the CJS shim ships beside the app')
+  const shim = readFileSync(PIXEL_APP, 'utf8')
+  assert.match(shim, /import\(\s*['"]\.\/pixel-app\.mjs['"]\s*\)/, 'it imports the real ESM app')
+  assert.match(shim, /\.catch\(/, 'and handles the import failure itself')
+  assert.match(shim, /process\.exit\(1\)/, 'exiting non-zero so the pane shows a crash, not a hang')
+  assert.ok(existsSync(join(ROOT, 'plugin', 'pixel-app.mjs')), 'the real app stays ESM')
+
+  // The default launcher invocation uses the shim without a caller passing app.
+  const command = pixelCommand({ node: '/usr/bin/node', pixel: '/opt/pixel', url: 'http://h/page' })
+  assert.match(command, /\/plugin\/pixel-app\.cjs -- http:\/\/h\/page$/)
+})
+
+test('a pane that dies is closed, and the crash is the reason the caller prints', async () => {
+  const calls = []
+  let sent = false
+  const crash = [
+    '~ $ node /opt/pixel /p/plugin/pixel-app.cjs -- http://h/page',
+    'Error [ERR_REQUIRE_ASYNC_MODULE]: require() cannot be used on an ESM graph with top-level await',
+    'pixel crashed (exit code 1)',
+    '~ $',
+  ].join('\n')
+  const result = await openPagePane({
+    url: 'http://h/page', pixel: '/opt/pixel', app: '/p/plugin/pixel-app.cjs', node: '/usr/bin/node',
+    pause: async () => {},
+    rpc: async (method, params) => {
+      calls.push({ method, params })
+      if (method === 'pane.split') return { pane: { pane_id: 'w1:p9' } }
+      if (method === 'pane.send_input') { sent = true; return {} }
+      if (method === 'pane.read') return { text: sent ? crash : '~ $' }
+      if (method === 'pane.process_info') return { process_info: { pane_id: 'w1:p9', shell_pid: 1, foreground_processes: [] } }
+      return {}
+    },
+  })
+  assert.equal(result.ok, false, 'a dead pane is a failed open, not a success')
+  assert.equal(result.paneId, 'w1:p9')
+  assert.match(result.error, /pixel crashed/, 'the reason names what pixel said')
+  assert.ok(calls.some((call) => call.method === 'pane.close' && call.params.pane_id === 'w1:p9'),
+    'the dead pane is closed, not left beside the queue')
+})
+
+test('a pane that is running pixel stays open and is not delayed', async () => {
+  let pauses = 0
+  const result = await openPagePane({
+    url: 'http://h/page', pixel: '/opt/pixel', app: '/p/plugin/pixel-app.cjs', node: '/usr/bin/node',
+    pause: async () => { pauses += 1 },
+    rpc: async (method) => {
+      if (method === 'pane.split') return { pane: { pane_id: 'w1:p9' } }
+      if (method === 'pane.read') return { text: '~ $' }
+      if (method === 'pane.process_info') {
+        return { process_info: { pane_id: 'w1:p9', foreground_processes: [
+          { pid: 4242, name: 'node', cmdline: '/usr/bin/node /opt/pixel /p/plugin/pixel-app.cjs -- http://h/page' },
+        ] } }
+      }
+      return {}
+    },
+  })
+  assert.equal(result.ok, true)
+  assert.equal(pauses, 0, 'the happy path is proven on the first probe, not after a wait')
+})
+
+test('a slow start is not mistaken for a crash', async () => {
+  let probes = 0
+  const calls = []
+  const result = await openPagePane({
+    url: 'http://h/page', pixel: '/opt/pixel', app: '/p/plugin/pixel-app.cjs', node: '/usr/bin/node',
+    pause: async () => {},
+    rpc: async (method) => {
+      calls.push(method)
+      if (method === 'pane.split') return { pane: { pane_id: 'w1:p9' } }
+      if (method === 'pane.read') return { text: '~ $' }
+      if (method === 'pane.process_info') {
+        probes += 1
+        // The shell is still foreground for the first three probes: slow, not dead.
+        return { process_info: { pane_id: 'w1:p9', foreground_processes: probes > 3 ? [
+          { pid: 4242, name: 'node', cmdline: '/usr/bin/node /opt/pixel /p/plugin/pixel-app.cjs -- http://h/page' },
+        ] : [] } }
+      }
+      return {}
+    },
+  })
+  assert.equal(result.ok, true)
+  assert.equal(probes, 4, 'it waited for pixel instead of closing a slow pane')
+  assert.equal(calls.includes('pane.close'), false, 'no pane was closed')
 })
 
 test('package.json still declares no runtime dependency, and its bytes are unchanged', () => {
@@ -318,7 +425,12 @@ async function fakeHerdr() {
       }
       const result = request.method === 'pane.split'
         ? { pane: { pane_id: 'wFAKE:p9' } }
-        : request.method === 'pane.read' ? { text: '~ $' } : {}
+        : request.method === 'pane.read' ? { text: '~ $' }
+        : request.method === 'pane.process_info'
+          ? { process_info: { pane_id: 'wFAKE:p9', shell_pid: 1, foreground_processes: [
+            { pid: 4242, name: 'node', cmdline: `${process.execPath} /opt/pixel /p/plugin/pixel-app.cjs -- http://127.0.0.1/page` },
+          ] } }
+          : {}
       calls.push({ method: request.method, params: request.params })
       socket.write(`${JSON.stringify({ jsonrpc: '2.0', id: request.id, result })}\n`)
       socket.end()
@@ -394,7 +506,7 @@ test('o on a page ask mints a scoped link and opens it in a split pane', async (
     const frame = await driveTui({ env: { ...fixture.env, ...env }, keys: [['\r', 900], ['o', 1600]] })
     assert.match(frame, /o\s+open page/, 'a page ask advertises the action in its footer')
 
-    assert.deepEqual(herdr.methods().filter((method) => method.startsWith('pane.')), ['pane.split', 'pane.read', 'pane.send_input'])
+    assert.deepEqual(herdr.methods().filter((method) => method.startsWith('pane.')), ['pane.split', 'pane.read', 'pane.send_input', 'pane.process_info'])
     const split = herdr.calls.find((call) => call.method === 'pane.split')
     assert.deepEqual(split.params, { direction: 'right', target_pane_id: 'wTEST:p1', cwd: '/tmp', focus: false })
 
@@ -404,7 +516,7 @@ test('o on a page ask mints a scoped link and opens it in a split pane', async (
     // The exact URL, on the ask's own ticket, under the minted token.
     const port = fixture.env.UNBLOCK_PORT
     const expected = new RegExp(
-      `^${process.execPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\S*\\/pixel \\S*\\/plugin\\/pixel-app\\.mjs -- ` +
+      `^${process.execPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\S*\\/pixel \\S*\\/plugin\\/pixel-app\\.cjs -- ` +
         `http://127\\.0\\.0\\.1:${port}/u/[A-Za-z0-9_-]+/api/asks/${fixture.ticket}/page$`,
     )
     assert.match(send.params.text, expected)

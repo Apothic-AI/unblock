@@ -62,7 +62,11 @@ export function hasVerifiedPid(origin) {
 export function laneIdentity(identity = process.env) {
   return {
     pane_id: identity.HERDR_PANE_ID,
-    lane_name: identity.UNBLOCK_LANE_NAME || identity.HERDR_LANE_NAME || identity.LANE_NAME,
+    // PI_ROOMS_NAME is the lane's pi-rooms identity, set by pil for every pi
+    // lane. It is recorded on the ask at filing time because the wake for a
+    // finished origin outlives both that process and its pi-rooms registration:
+    // a lane name on the ask is the only durable address (swarm-5qt).
+    lane_name: identity.UNBLOCK_LANE_NAME || identity.HERDR_LANE_NAME || identity.LANE_NAME || identity.PI_ROOMS_NAME,
   }
 }
 

@@ -354,7 +354,13 @@ function cliOrigin() {
 }
 function cliAskPayload(body, kind, lane) {
   const payload = body && typeof body === 'object' && 'ask' in body ? body : { ask: body, origin: cliOrigin() }
-  payload.ask = { ...payload.ask, kind }
+  // The subcommand names the verb, but a body that states its kind is more
+  // specific: `unblock file page.json` with "kind":"page" must file a page ask.
+  // Overwriting it with "file" made the daemon apply the non-page rule and
+  // report a missing-fields error for an ask that must carry no fields
+  // (swarm-qzc). A body without `kind` still gets the subcommand's.
+  const stated = payload.ask && typeof payload.ask === 'object' ? payload.ask.kind : undefined
+  payload.ask = { ...payload.ask, kind: stated ?? kind }
   payload.origin = { ...laneIdentity(), ...cliOrigin(), ...payload.origin }
   if (filerPid() === undefined) delete payload.origin.pid
   if (lane) payload.origin = { ...payload.origin, lane_name: lane }

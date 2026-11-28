@@ -23,8 +23,16 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { call } from './herdr.js'
 
 const ROOT = dirname(dirname(new URL(import.meta.url).pathname))
-/** The pixel app this plugin ships. Only loaded when pixel is present. */
-export const PIXEL_APP = join(ROOT, 'plugin', 'pixel-app.mjs')
+/**
+ * The entry pixel is handed. A CJS shim, not the app itself: pixel's bootstrap
+ * loads its app with require(path.resolve(entry)) (dist/bootstrap.js:74), and
+ * plugin/pixel-app.mjs is ESM with genuine top-level await, so require() throws
+ * ERR_REQUIRE_ASYNC_MODULE before anything renders. The shim hands off through
+ * dynamic import(), which works on every Node the fleet runs; relying on
+ * require(esm) would depend on a Node minor. pixel-app.mjs stays the real app
+ * (it is also the spike's app and what the docs reference), not a CJS rewrite.
+ */
+export const PIXEL_APP = join(ROOT, 'plugin', 'pixel-app.cjs')
 
 const oneLine = (value) => String(value ?? '').replace(/\s+/g, ' ').trim()
 
@@ -265,6 +273,92 @@ async function waitForPaneReady({ rpc, paneId, attempts = 12, pause }) {
   return false
 }
 
+/** How many 200 ms probes the post-send verification may make. Seven keeps the
+ *  worst case (a pane that says nothing) just under the 1.5 s the happy path is
+ *  allowed to add. */
+export const PANE_VERIFY_ATTEMPTS = 7
+
+/** What a dead pixel leaves in the pane. A merely slow page has none of these. */
+const CRASH_MARKERS = [
+  /pixel crashed[^\n]*/i,
+  /ERR_[A-Z_]{3,}[^\n]*/,
+  /require\(\) cannot be used[^\n]*/i,
+  /Cannot find module[^\n]*/i,
+  /SyntaxError:[^\n]*/,
+]
+
+/** The one-line reason a crashed pane shows, or null. */
+export function paneCrashReason(text) {
+  const source = String(text ?? '')
+  for (const marker of CRASH_MARKERS) {
+    const hit = marker.exec(source)
+    if (hit) return oneLine(hit[0]) || 'pixel exited before it rendered'
+  }
+  return null
+}
+
+/**
+ * Is pixel actually running in the pane we just typed into?
+ *
+ * `pane.send_input` succeeding only means the bytes reached the PTY; the
+ * measured defect was five "successful" opens that each died a second later
+ * with ERR_REQUIRE_ASYNC_MODULE, leaving a dead pane and no URL anywhere.
+ *
+ * Evidence, in order, per probe:
+ *   pane.process_info foreground process running our app   → alive, done
+ *   pane.read shows pixel's own report line                → alive, done
+ *   pane.read shows a crash marker                         → dead, with the reason
+ *   neither, with the shell still in front                 → slow, keep probing
+ *
+ * The asymmetry is deliberate: a crash is concluded only from positive evidence
+ * (the banner, or a foreground pixel that then disappeared). A pane that simply
+ * has not started yet is not a crash, and is left alone rather than killed on a
+ * guess — the human can still act on it.
+ */
+export async function verifyPaneRunning({ rpc, paneId, app = PIXEL_APP, pause, attempts = PANE_VERIFY_ATTEMPTS } = {}) {
+  const appName = String(app).split('/').pop()
+  let sawProcessInfo = false
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      const answer = await rpc('pane.process_info', { pane_id: paneId })
+      const info = answer?.process_info ?? answer
+      if (Array.isArray(info?.foreground_processes)) {
+        sawProcessInfo = true
+        const running = info.foreground_processes.some((proc) => {
+          const line = [
+            proc?.cmdline,
+            Array.isArray(proc?.argv) ? proc.argv.join(' ') : '',
+            proc?.argv0,
+          ].filter(Boolean).join(' ')
+          return appName ? line.includes(appName) : false
+        })
+        if (running) return { alive: true, reason: 'pixel is running' }
+      }
+    } catch {
+      // No process-info on this herdr, or the pane is too new. The read is the
+      // fallback; an unanswered probe is not a reason to fail the open.
+    }
+    try {
+      const read = await rpc('pane.read', { pane_id: paneId, source: 'recent', lines: 30 })
+      const text = typeof read === 'string'
+        ? read
+        : read?.text ?? (Array.isArray(read?.lines) ? read.lines.join('\n') : '')
+      const crash = paneCrashReason(text)
+      if (crash) return { alive: false, reason: crash }
+      // pixel's own report line is proof the app got past the import that used
+      // to kill it; no need to wait out the rest of the window.
+      if (/\[unblock\] (?:info|page|key)\b/.test(text)) return { alive: true, reason: 'pixel reported in' }
+    } catch {
+      // A refused read is not evidence either way.
+    }
+    await pause()
+  }
+  return {
+    alive: true,
+    reason: sawProcessInfo ? 'no crash reported' : 'the pane did not report process state',
+  }
+}
+
 /**
  * Split the calling pane and run pixel in it.
  *
@@ -272,6 +366,14 @@ async function waitForPaneReady({ rpc, paneId, attempts = 12, pause }) {
  * PaneSplitParams; the CLI is `herdr pane split`, which returns `.result.pane`).
  * Its response is the new pane; `pane.send_input` then types the command and
  * presses Enter, which is what `herdr pane run` does.
+ *
+ * Sending the command is not the same as rendering the page: the measured
+ * swarm-swk failure was five opens that each "succeeded", then died a second
+ * later. So after the send this waits, briefly and boundedly, for evidence that
+ * pixel is actually the pane's foreground process. If it died, the pane is
+ * closed (the same path a failed send uses) and the caller gets `ok: false` with
+ * the reason — so the TUI prints the link and what went wrong instead of leaving
+ * a dead pane and no URL anywhere.
  *
  * Returns `{ ok: true, paneId }` or `{ ok: false, error }` — never throws, so the
  * caller can always fall back to printing the URL.
@@ -287,6 +389,7 @@ export async function openPagePane({
   rpc = call,
   closePane = true,
   pause = () => new Promise((resolve) => setTimeout(resolve, 200)),
+  verifyAttempts = PANE_VERIFY_ATTEMPTS,
 } = {}) {
   if (!url) return { ok: false, error: 'no page URL' }
   if (!pixel) return { ok: false, error: 'pixel is not installed' }
@@ -312,6 +415,18 @@ export async function openPagePane({
     // the caller print the link.
     if (closePane) await rpc('pane.close', { pane_id: newPane }).catch(() => {})
     return { ok: false, error: error?.message || String(error), paneId: newPane }
+  }
+  let verdict
+  try {
+    verdict = await verifyPaneRunning({ rpc, paneId: newPane, app, pause, attempts: verifyAttempts })
+  } catch (error) {
+    // Verification is best-effort by design: a herdr that cannot answer must
+    // not turn a working pane into a failed open.
+    verdict = { alive: true, reason: error?.message || String(error) }
+  }
+  if (!verdict.alive) {
+    if (closePane) await rpc('pane.close', { pane_id: newPane }).catch(() => {})
+    return { ok: false, error: verdict.reason, paneId: newPane, command }
   }
   return { ok: true, paneId: newPane, command }
 }
