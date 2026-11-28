@@ -555,14 +555,23 @@ test('o on a non-page ask does nothing at all', async () => {
 test('pixel absent: the footer is the URL plus the optional install, and nothing is attempted', async () => {
   const fixture = await bootFixtureDaemon({ ask: PAGE_ASK, ready: true })
   const { herdr, env } = await happyEnv()
-  // Unresolvable on purpose: no UNBLOCK_PIXEL, and a PATH with no pixel on it.
-  env.UNBLOCK_PIXEL = ''
+  // Absent ON PURPOSE, and absent in a way no machine can contradict: UNBLOCK_PIXEL
+  // points at a path that is not an executable, so resolution stops at the first tier.
+  // The previous form (empty UNBLOCK_PIXEL plus a PATH without pixel) described an
+  // absence that only held where the plugin had no dev install: with
+  // node_modules/.bin/pixel present, resolution falls through to the node_modules
+  // tier and legitimately finds pixel, so the test asserted the opposite of the
+  // machine's state. Measured 2026-11-28: it failed identically at 871d8272a^ and at
+  // HEAD with the dev install visible, and passed at both with it hidden - the
+  // environment, not the code, decided the result.
+  env.UNBLOCK_PIXEL = join(dir(), 'no-such-pixel')
   env.PATH = '/usr/bin:/bin'
   try {
     const frame = await driveTui({ env: { ...fixture.env, ...env }, keys: [['\r', 900], ['o', 1600]] })
     const flat = frame.replace(/\s+/g, ' ')
     assert.match(flat, new RegExp(`/u/[A-Za-z0-9_-]+/api/asks/${fixture.ticket}/page`), 'the link is the fallback')
     assert.match(flat, /npm i --no-save @zenbu-labs\/pixel/, 'and the one-line hint says how to get the pane')
+    assert.match(flat, /is not an executable/, 'and it says which override made pixel absent')
     assert.deepEqual(herdr.methods().filter((method) => method.startsWith('pane.')), [], 'no pane, so no render')
   } finally {
     await herdr.close()
