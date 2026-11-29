@@ -207,6 +207,10 @@ async function list(args) {
         ask.kind === 'park' && ask.status === 'open' ? 'agent stopped' : null,
         ask.set_aside_at ? `set aside: ${ask.set_aside_reason}` : null,
         undelivered(ask) ? `answered, never delivered: ${deliveryReasonWord(ask.delivery_reason)}` : null,
+        // A reminder that could not be delivered is a defect the operator has to see, or
+        // the ask looks like one whose lane has simply not replied. Distinct from
+        // 'no_reply', which is the legitimate set-aside once the recheck got through.
+        ask.recheck_error_at ? `recheck not delivered: ${ask.recheck_error_reason}` : null,
         ask.weekly_at ? 'weekly decide-or-drop' : null,
         ask.status === 'open' ? count(required(ask).length) : null, age(ask.created_at), ask.origin?.agent].filter(Boolean).join(' · ')}`)
       if (ask.minutes) console.log(`             ~${ask.minutes} min`)
@@ -231,7 +235,9 @@ async function show(args) {
   if (json) return output(safe(ask))
   const health = await request('/api/health')
   console.log(ask.title)
-  console.log([ask.status, ask.set_aside_at ? `set aside: ${ask.set_aside_reason}` : null, kindWord(ask), project(ask), age(ask.created_at), ask.origin?.agent,
+  console.log([ask.status, ask.set_aside_at ? `set aside: ${ask.set_aside_reason}` : null,
+    ask.recheck_error_at ? `recheck not delivered: ${ask.recheck_error_reason}` : null,
+    kindWord(ask), project(ask), age(ask.created_at), ask.origin?.agent,
     ask.origin?.pane_id && `pane ${ask.origin.pane_id}`].filter(Boolean).join(' · '))
   const link = stable(health, ask.ticket)
   if (link) console.log(link)
