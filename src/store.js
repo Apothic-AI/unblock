@@ -256,6 +256,15 @@ export class Store {
     for (const name of ['kept_at', 'set_aside_at', 'routed_at']) this.#addColumn('asks', name, 'INTEGER')
     for (const name of ['closes_on_json', 'close_reason', 'set_aside_reason']) this.#addColumn('asks', name, 'TEXT')
     this.#addColumn('asks', 'reping_unavailable_at', 'INTEGER')
+    // An answered ask whose answer could not reach the lane that filed it. `delivery`
+    // is 'none' only when the attempt is given up with a recorded `delivery_reason`:
+    // 'unarmed_origin' (nothing to prove the lane is gone, so no notice was attempted),
+    // 'no_recipient' (attempted, no pi-rooms address) or 'delivery_failed' (the
+    // transport refused after the retries). A routed answer keeps `routed_at` and
+    // leaves these NULL. swarm-28q: the outcome used to be recorded nowhere, so the
+    // answer existed in this table and on no surface at all.
+    for (const name of ['delivery', 'delivery_reason']) this.#addColumn('asks', name, 'TEXT')
+    this.#addColumn('asks', 'undelivered_at', 'INTEGER')
   }
 
   /** Additive column, so an existing queue file keeps working. */
@@ -597,6 +606,9 @@ export class Store {
       set_aside_at: row.set_aside_at ?? undefined,
       set_aside_reason: row.set_aside_reason ?? undefined,
       routed_at: row.routed_at ?? undefined,
+      delivery: row.delivery ?? undefined,
+      delivery_reason: row.delivery_reason ?? undefined,
+      undelivered_at: row.undelivered_at ?? undefined,
       reping_unavailable_at: row.reping_unavailable_at ?? undefined,
       collected_at: row.collected_at ?? undefined,
       closed_at: row.closed_at ?? undefined,
@@ -964,6 +976,29 @@ export class Store {
 
   markRouted(ticket, pane) {
     this.#db.prepare("UPDATE asks SET routed_at = ?, status = 'orphaned', note = ? WHERE ticket = ? AND status = 'answered'").run(nowMs(), `origin finished; routed to ${pane}`, ticket)
+    return this.get(ticket)
+  }
+
+  /**
+   * Record that an answered ask could not be delivered to the lane that filed it,
+   * and why.
+   *
+   * swarm-28q: the answer to a finished origin whose lane could not be addressed sat
+   * in this table with `routed_at` NULL and no record anywhere — no log line, no
+   * inbox copy, nothing in `unblock check`. The reason is what tells the repairs
+   * apart: `unarmed_origin` means the filer recorded no verified pid, so the notice
+   * could not even be attempted; `no_recipient` means it was attempted and no
+   * pi-rooms address resolved; `delivery_failed` means the transport refused it
+   * after the retries.
+   *
+   * One-way and idempotent: a routed ask is never marked, and a recorded outcome is
+   * not overwritten by the next sweep. The status stays `answered`, so the answer is
+   * still collectable while the undelivered state is visible.
+   */
+  markUndelivered(ticket, reason) {
+    this.#db.prepare(`UPDATE asks SET delivery = 'none', delivery_reason = ?, undelivered_at = ?
+      WHERE ticket = ? AND status = 'answered' AND routed_at IS NULL AND delivery IS NULL`)
+      .run(reason, nowMs(), ticket)
     return this.get(ticket)
   }
 

@@ -515,8 +515,13 @@ export class McpConnection {
         const link = await answerLink(ask.ticket)
         open.push({ ticket: ask.ticket, title: ask.title, url: link.url, draft_updated_at: ask.draft_updated_at ?? null })
       }
-      if (collected.length === 0 && drafts.length === 0 && open.length === 0) {
-        return textResult('No answered requests are waiting.', { asks: [], drafts: [], open: [] })
+      // An answered ask that could not be handed back to its lane is neither waiting
+      // on the human nor delivered to the agent. It used to be silent here too
+      // (swarm-28q); collecting it by ticket is the repair.
+      const queue = await daemonFetch('/asks?profile=*')
+      const undelivered = (queue.asks || []).filter((ask) => ask.delivery === 'none' && ask.status === 'answered')
+      if (collected.length === 0 && drafts.length === 0 && open.length === 0 && undelivered.length === 0) {
+        return textResult('No answered requests are waiting.', { asks: [], drafts: [], open: [], undelivered: [] })
       }
       const sections = []
       if (collected.length > 0) sections.push(collected.map(answerText).join('\n\n'))
@@ -530,7 +535,13 @@ export class McpConnection {
           ['Open, answer links:', ...open.map((ask) => `- ${ask.ticket} "${ask.title}" → ${ask.url}`)].join('\n'),
         )
       }
-      return textResult(sections.join('\n\n'), { asks: collected, drafts, open })
+      if (undelivered.length > 0) {
+        sections.push(
+          ['Answered, but never delivered to the lane that filed them (collect by ticket):',
+            ...undelivered.map((ask) => `- ${ask.ticket} "${ask.title}" — ${ask.delivery_reason ?? 'not delivered'}`)].join('\n'),
+        )
+      }
+      return textResult(sections.join('\n\n'), { asks: collected, drafts, open, undelivered })
     }
 
     if (name === 'unblock_park') {

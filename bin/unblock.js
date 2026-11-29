@@ -39,6 +39,17 @@ function age(ms) {
   if (s < 86400) return `${Math.round(s / 3600)}h`
   return `${Math.round(s / 86400)}d`
 }
+/**
+ * The recorded reason an answered ask never reached the lane that filed it, in
+ * words. Each names a different repair, which is why they are not collapsed into
+ * one "failed" (swarm-28q).
+ */
+function deliveryReasonWord(reason) {
+  if (reason === 'unarmed_origin') return 'the filing origin recorded no verified pid, so no finished-lane notice could be sent'
+  if (reason === 'no_recipient') return 'no pi-rooms address for the lane that filed it'
+  if (reason === 'delivery_failed') return 'the wake transport refused it three times'
+  return reason ?? 'not delivered'
+}
 function project(ask) {
   return ask.project ?? ask.origin?.workspace_name ?? ask.origin?.repo ?? 'other'
 }
@@ -148,11 +159,17 @@ async function list(args) {
   // be forgotten: the weekly list was computed, never shown, and nothing could
   // bring an ask back from it.
   const band = opts['--weekly'] ? 'weekly' : opts['--aside'] ? 'aside' : 'today'
+  // An answered ask that never reached its lane belongs to no band on its own: it is
+  // not open, so today's deck and the weekly list both leave it out, and it is not
+  // set aside on purpose either. It is reachable by ticket through --aside, which is
+  // where a human looks for what is parked out of the deck (swarm-28q).
+  const undelivered = (ask) => ask.delivery === 'none'
   const shown = asks.filter((ask) =>
-    (ask.status === 'open' || (opts['--all'] && ['answered', 'cancelled'].includes(ask.status) &&
-      (ask.closed_at ?? ask.answered_at ?? 0) >= cutoff)) &&
+    (ask.status === 'open' || (band === 'aside' && undelivered(ask)) ||
+      (opts['--all'] && ['answered', 'cancelled'].includes(ask.status) &&
+        (ask.closed_at ?? ask.answered_at ?? 0) >= cutoff)) &&
     (band === 'weekly' ? ask.weekly_at != null
-      : band === 'aside' ? ask.set_aside_at != null
+      : band === 'aside' ? ask.set_aside_at != null || undelivered(ask)
         : ask.set_aside_at == null && ask.weekly_at == null) &&
     (!opts['--project'] || project(ask) === opts['--project']))
     // Open asks lead; closed ones under --all are context, not work.
@@ -161,6 +178,7 @@ async function list(args) {
   const health = await request('/api/health')
   if (json) return output({ asks: shown.map((ask) => ({ ...safe(ask), link: stable(health, ask.ticket) })) })
   const open = shown.filter((ask) => ask.status === 'open').length
+  const undeliveredShown = shown.filter(undelivered).length
   if (band === 'weekly') console.log(open ? `${open} on the weekly decide-or-drop list` : 'The weekly list is empty.')
   else if (open) {
     console.log(`${open} waiting on you`)
@@ -169,8 +187,11 @@ async function list(args) {
   }
   // Silence is the defect: a clear today's deck must still say what it is not
   // showing, or the operator reads "nothing to do" while 18 asks sit parked.
-  else if (weeklyCount) console.log(`Nothing waiting today · ${weeklyCount} on the weekly decide-or-drop list — unblock list --weekly`)
-  else console.log('Nothing is waiting on you.')
+  else if (!undeliveredShown && weeklyCount) console.log(`Nothing waiting today · ${weeklyCount} on the weekly decide-or-drop list — unblock list --weekly`)
+  else if (!undeliveredShown) console.log('Nothing is waiting on you.')
+  // An answered ask nobody was told about is the one state that used to be silent
+  // everywhere; say it, and say the one command that repairs it.
+  if (undeliveredShown) console.log(`${undeliveredShown} answered but never delivered — collect with unblock collect <ticket>`)
   const groups = new Map()
   for (const ask of shown) {
     const name = project(ask)
@@ -185,6 +206,7 @@ async function list(args) {
       console.log(`             ${[ask.status === 'open' ? null : ask.status, kindWord(ask),
         ask.kind === 'park' && ask.status === 'open' ? 'agent stopped' : null,
         ask.set_aside_at ? `set aside: ${ask.set_aside_reason}` : null,
+        undelivered(ask) ? `answered, never delivered: ${deliveryReasonWord(ask.delivery_reason)}` : null,
         ask.weekly_at ? 'weekly decide-or-drop' : null,
         ask.status === 'open' ? count(required(ask).length) : null, age(ask.created_at), ask.origin?.agent].filter(Boolean).join(' · ')}`)
       if (ask.minutes) console.log(`             ~${ask.minutes} min`)
@@ -420,11 +442,19 @@ async function check(args) {
     const health = await request('/api/health')
     open.push({ ticket: ask.ticket, title: ask.title, url: stable(health, ask.ticket), draft_updated_at: ask.draft_updated_at ?? null })
   }
-  const data = { asks: asks.map(safe), drafts: drafts.map(safe), open: open.map((entry) => ({ ...entry })) }
-  if (json) return output(data, [asks.map(answerText).join('\n\n'), drafts.length ? ['Still open, and being filled in right now:', ...drafts.map(draftText)].join('\n') : '', open.length ? ['Open, answer links:', ...open.map((ask) => `- ${ask.ticket} "${ask.title}" → ${ask.url ?? '(no link)'}`)].join('\n') : ''].filter(Boolean).join('\n\n'))
-  output(data, data.asks.length || data.drafts.length || data.open.length
-    ? [data.asks.map(answerText).join('\n\n'), data.drafts.length ? ['Still open, and being filled in right now:', ...data.drafts.map(draftText)].join('\n') : '', data.open.length ? ['Open, answer links:', ...data.open.map((ask) => `- ${ask.ticket} "${ask.title}" → ${ask.url ?? '(no link)'}`)].join('\n') : ''].filter(Boolean).join('\n\n')
-    : 'No answered requests are waiting.')
+  // An answered ask that could not be handed back to its lane is neither waiting on
+  // the human nor handed to the agent: it is the state that used to be invisible on
+  // every surface (swarm-28q). Report it by ticket; collecting it is the repair.
+  const { asks: queueAsks } = await request('/api/asks?profile=*')
+  const undelivered = queueAsks.filter((ask) => ask.delivery === 'none' && ask.status === 'answered')
+  const undeliveredText = undelivered.length
+    ? ['Answered, but never delivered to the lane that filed them:', ...undelivered.map((ask) =>
+      `- ${ask.ticket} "${ask.title}" — ${deliveryReasonWord(ask.delivery_reason)} → unblock collect ${ask.ticket}`)].join('\n')
+    : ''
+  const data = { asks: asks.map(safe), drafts: drafts.map(safe), open: open.map((entry) => ({ ...entry })), undelivered: undelivered.map((ask) => ({ ticket: ask.ticket, title: ask.title, delivery_reason: ask.delivery_reason, undelivered_at: ask.undelivered_at })) }
+  const bodyText = [asks.map(answerText).join('\n\n'), drafts.length ? ['Still open, and being filled in right now:', ...drafts.map(draftText)].join('\n') : '', open.length ? ['Open, answer links:', ...open.map((ask) => `- ${ask.ticket} "${ask.title}" → ${ask.url ?? '(no link)'}`)].join('\n') : '', undeliveredText].filter(Boolean).join('\n\n')
+  if (json) return output(data, bodyText)
+  output(data, bodyText || 'No answered requests are waiting.')
 }
 async function park(args) {
   const { rest, opts } = flags(args, { '--origin': true })
