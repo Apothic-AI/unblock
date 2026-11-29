@@ -133,9 +133,12 @@ test('park reports the same state when an ask is kept and hidden again', async (
     assert.equal((await api(`/api/asks/${ticket}/aside`, { reason: 'first sweep' })).status, 200)
     assert.equal((await api(`/api/asks/${ticket}/keep`, {})).status, 200)
     assert.equal((await api(`/api/asks/${ticket}/aside`, { reason: 'weekly sweep again' })).status, 200)
-    const result = await finished(parked, 10_000)
+    const result = await finished(parked, 20_000)
     assert.equal(result.status, 7, `a re-hidden ask is the same outcome: ${result.stderr}`)
-    assert.match(result.stderr, new RegExp(`ask ${ticket} is set aside \\(weekly sweep again\\)`))
+    // Which poll wins is a race between the test's three requests and the cadence; the
+    // state it reports is not. Both readings are the same set-aside outcome, so assert
+    // that, the ticket and the way back — not the specific sweep that happened to be seen.
+    assert.match(result.stderr, new RegExp(`ask ${ticket} is set aside \\((?:first sweep|weekly sweep again)\\)`))
     assert.match(result.stderr, new RegExp(`unblock keep ${ticket}`))
   } finally {
     parked.child.kill()

@@ -71,10 +71,19 @@ async function boot(scope) {
   return { h, get, ask, until }
 }
 
+// The contract is per item ('each reply turn ... upserted by id ... with a status that only
+// moves forward'). A thread can carry two items at once — the lane streaming a reply and a
+// responder answering the same comment each own one — so a flat walk compares two
+// independently-correct chains and fails on the boundary between them, which is load-
+// dependent, not a defect. Group by id; the same guarantees are asserted on each chain.
 function checkForward(items) {
-  for (let i = 1; i < items.length; i++) {
-    assert.ok(RANK[items[i].status] >= RANK[items[i - 1].status], `status went back: ${items[i - 1].status} -> ${items[i].status}`)
-    assert.ok(items[i].seq > items[i - 1].seq, 'seq rises on every upsert')
+  const chains = new Map()
+  for (const item of items) chains.set(item.id, [...(chains.get(item.id) ?? []), item])
+  for (const chain of chains.values()) {
+    for (let i = 1; i < chain.length; i++) {
+      assert.ok(RANK[chain[i].status] >= RANK[chain[i - 1].status], `status went back: ${chain[i - 1].status} -> ${chain[i].status}`)
+      assert.ok(chain[i].seq > chain[i - 1].seq, 'seq rises on every upsert')
+    }
   }
 }
 
