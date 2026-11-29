@@ -106,7 +106,7 @@ export async function originFinishedNotice(ask) {
 async function postNotice(ask, topic, text) {
   const pane = ask?.origin?.pane_id
   const override = process.env.UNBLOCK_LANE_POST_BIN
-  if (override) return postLane(override, pane, topic, text)
+  if (override) return postLane(ask, override, pane, topic, text)
   const recipient = noticeRecipient(ask)
   if (!recipient) {
     console.error(`unblock: ${topic} for ${ask?.ticket ?? 'an ask'} not delivered: no pi-rooms recipient (lane_name=${ask?.origin?.lane_name ?? '-'}; pane ${pane ?? '-'} has no registration)`)
@@ -116,7 +116,7 @@ async function postNotice(ask, topic, text) {
 }
 
 /** The explicit-override path: spawn the binary the operator named. */
-function postLane(bin, pane, topic, text) {
+function postLane(ask, bin, pane, topic, text) {
   if (!pane) return Promise.resolve('no-recipient')
   return new Promise((resolve) => {
     const child = spawn(bin,
@@ -127,9 +127,15 @@ function postLane(bin, pane, topic, text) {
       child.kill('SIGKILL')
       resolve('failed')
     }, 5000)
-    child.on('error', () => {
+    child.on('error', (error) => {
       clearTimeout(timer)
-      resolve('failed')
+      // ENOENT says the hook-delivery binary is not installed on this host: a
+      // configuration fact, not a fact about the pane. Reporting it as a delivery
+      // failure is what turned three configuration errors into 'origin_unreachable'
+      // and silently moved live asks out of Alex's queue. Say 'unavailable' so the
+      // caller can record it without blaming the lane. See swarm-lyh.
+      if (error?.code === 'ENOENT') console.error(`unblock: ${topic} for ${ask?.ticket ?? 'an ask'} has no transport: ${bin} not found on this host`)
+      resolve(error?.code === 'ENOENT' ? 'unavailable' : 'failed')
     })
     child.on('close', (code) => {
       clearTimeout(timer)
