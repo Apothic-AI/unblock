@@ -469,9 +469,15 @@ test('recheck at the threshold asks keep or close; no reply or an unreachable or
     assert.equal(kept.response.status, 200, JSON.stringify(kept.body))
     await daemon.sweep()
     await daemon.sweep()
+    await daemon.sweep()
     const gone = await get(base, unreachable.ticket)
-    assert.ok(gone.set_aside_at, 'an origin that cannot be reached is set aside after the retries')
-    assert.equal(gone.set_aside_reason, 'origin_unreachable')
+    // swarm-lyh: a notice that cannot be delivered is an error on the ask, not a set-aside.
+    // This stub accepts every pane except w5H:pGONE, which it fails — so three attempts are
+    // refused and the ask must stay in today's queue saying so.
+    assert.equal(gone.set_aside_at, undefined, 'a delivery failure does not hide the ask')
+    assert.equal(gone.set_aside_reason, undefined)
+    assert.equal(gone.recheck_error_reason, 'delivery_failed')
+    assert.equal(gone.recheck_failures, 3)
 
     await wait(Math.max(0, recheckedAt + 350 - Date.now()))
     await daemon.sweep()
@@ -483,7 +489,8 @@ test('recheck at the threshold asks keep or close; no reply or an unreachable or
 
     const today = tickets(qm.todayAsks(await webQueue(base)))
     assert.ok(today.includes(answering.ticket))
-    assert.ok(!today.includes(silent.ticket) && !today.includes(unreachable.ticket), 'set-aside asks leave today\'s queue')
+    assert.ok(!today.includes(silent.ticket), 'a no-reply set-aside leaves today\'s queue')
+    assert.ok(today.includes(unreachable.ticket), 'an ask whose reminder could not be delivered stays in today')
     assert.ok(!tickets(await cliList()).includes(silent.ticket), '`unblock list` leaves it out')
     assert.ok(tickets(await cliList('--aside')).includes(silent.ticket), '`unblock list --aside` still finds it')
     assert.ok(tickets(await webQueue(base)).includes(silent.ticket), 'the API still returns it, so it stays findable')

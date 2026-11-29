@@ -252,6 +252,11 @@ export class Store {
     this.#addColumn('asks', 'rechecked_at', 'INTEGER')
     this.#addColumn('asks', 'recheck_failures', 'INTEGER NOT NULL DEFAULT 0')
     this.#addColumn('asks', 'recheck_unavailable_at', 'INTEGER')
+    // Why the recheck nudge stopped, when it stopped for a reason that is not the lane's
+    // answer. Separate from set_aside_reason, which says the ask left today's queue: this
+    // one says the ask is still in the queue and its reminder could not be delivered.
+    this.#addColumn('asks', 'recheck_error_at', 'INTEGER')
+    this.#addColumn('asks', 'recheck_error_reason', 'TEXT')
     this.#addColumn('asks', 'weekly_at', 'INTEGER')
     for (const name of ['kept_at', 'set_aside_at', 'routed_at']) this.#addColumn('asks', name, 'INTEGER')
     for (const name of ['closes_on_json', 'close_reason', 'set_aside_reason']) this.#addColumn('asks', name, 'TEXT')
@@ -598,7 +603,10 @@ export class Store {
       answered_at: row.answered_at ?? undefined,
       repinged_at: row.repinged_at ?? undefined,
       rechecked_at: row.rechecked_at ?? undefined,
+      recheck_failures: row.recheck_failures ?? 0,
       recheck_unavailable_at: row.recheck_unavailable_at ?? undefined,
+      recheck_error_at: row.recheck_error_at ?? undefined,
+      recheck_error_reason: row.recheck_error_reason ?? undefined,
       weekly_at: row.weekly_at ?? undefined,
       closes_on: row.closes_on_json ? JSON.parse(row.closes_on_json) : undefined,
       close_reason: row.close_reason ?? undefined,
@@ -934,13 +942,32 @@ export class Store {
       .all(nowMs() - afterMs).map(({ ticket }) => ticket)
   }
 
-  markRecheckFailed(ticket) {
+  markRecheckFailed(ticket, reason = 'delivery_failed') {
+    // A delivery failure is not an answer, so it must never become a set-aside with a reason
+    // about the lane (swarm-lyh). The ask stays in today's queue and carries the error
+    // instead; after three attempts the daemon stops trying, which is what
+    // recheckCandidates' `recheck_unavailable_at IS NULL` reads.
     this.#db.prepare(`UPDATE asks SET recheck_failures = recheck_failures + 1,
       recheck_unavailable_at = CASE WHEN recheck_failures + 1 >= 3 THEN ? ELSE recheck_unavailable_at END,
-      set_aside_at = CASE WHEN recheck_failures + 1 >= 3 THEN ? ELSE set_aside_at END,
-      set_aside_reason = CASE WHEN recheck_failures + 1 >= 3 THEN 'origin_unreachable' ELSE set_aside_reason END
+      recheck_error_at = CASE WHEN recheck_failures + 1 >= 3 THEN ? ELSE recheck_error_at END,
+      recheck_error_reason = CASE WHEN recheck_failures + 1 >= 3 THEN ? ELSE recheck_error_reason END
       WHERE ticket = ? AND status = 'open' AND rechecked_at IS NULL AND recheck_unavailable_at IS NULL`)
-      .run(nowMs(), nowMs(), ticket)
+      .run(nowMs(), nowMs(), reason, ticket)
+  }
+
+  /**
+   * The nudge has nowhere to go: no hook-delivery binary on this host, or no pi-rooms
+   * recipient for the ask's origin. That is a fact about the installation, not about the
+   * pane, so it must not increment recheck_failures and must not set_aside_at with
+   * 'origin_unreachable'. Setting recheck_unavailable_at stops `recheckCandidates` from
+   * retrying a nudge that cannot be delivered, which is why this cannot loop. The error is
+   * recorded on the ask so the operator can see why the reminder never arrived.
+   * See swarm-lyh.
+   */
+  markRecheckTransportUnavailable(ticket, reason = 'transport_unavailable') {
+    this.#db.prepare(`UPDATE asks SET recheck_unavailable_at = ?, recheck_error_at = ?, recheck_error_reason = ?
+      WHERE ticket = ? AND status = 'open' AND recheck_unavailable_at IS NULL`).run(nowMs(), nowMs(), reason, ticket)
+    return this.get(ticket)
   }
 
   markRecheckUnreachable(ticket) {
@@ -970,7 +997,12 @@ export class Store {
       const error = new Error(`ask ${ticket} is ${ask.status}, not open`)
       error.code = 'ASK_NOT_OPEN'; error.askStatus = ask.status; throw error
     }
-    this.#db.prepare("UPDATE asks SET kept_at = ?, weekly_at = NULL, set_aside_at = NULL, set_aside_reason = NULL, origin_json = ? WHERE ticket = ? AND status = 'open'").run(nowMs(), JSON.stringify(origin ?? ask.origin), ticket)
+    // recheck_unavailable_at and the recheck error are cleared for the same reason as
+    // weekly_at and set_aside_at: 'keep' means put it back in today's queue and try again.
+    // All producers of those columns (three failed deliveries, an ask with no pane, an
+    // absent transport) stop the recheck for good, so leaving them set would make an
+    // operator's explicit keep silently resume nothing.
+    this.#db.prepare("UPDATE asks SET kept_at = ?, weekly_at = NULL, set_aside_at = NULL, set_aside_reason = NULL, recheck_unavailable_at = NULL, recheck_error_at = NULL, recheck_error_reason = NULL, origin_json = ? WHERE ticket = ? AND status = 'open'").run(nowMs(), JSON.stringify(origin ?? ask.origin), ticket)
     return this.get(ticket)
   }
 

@@ -6,7 +6,7 @@ import { guardedAnswerNotice, recheckNotice, originFinishedNotice } from './pane
 import { createScopeRoutes } from './scope.js'
 import { ASSET_ID } from './scope-assets.js'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, lstatSync, fstatSync, openSync, closeSync, readSync, writeSync, renameSync, unlinkSync, chmodSync, constants } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, lstatSync, fstatSync, openSync, closeSync, fsyncSync, readSync, writeSync, renameSync, unlinkSync, chmodSync, constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, extname, join, resolve, sep, isAbsolute } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -43,11 +43,43 @@ function webRoot() {
 }
 const MAX_BODY_BYTES = 1024 * 1024
 
-function stateDir() {
+export function stateDir() {
   return (
     process.env.UNBLOCK_STATE_DIR ||
     join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'unblock')
   )
+}
+
+/**
+ * Write `daemon.json` so that nothing but this user can read, signal, or half-read it.
+ *
+ * Two defects in one line of code. The record names the pid `unblock daemon stop`
+ * and the supervised start both SIGTERM, so its mode is the mode of a kill
+ * capability: written in place with the process umask it stayed 0644 on every host
+ * where an earlier copy existed (writeFileSync's `mode` only applies at creation),
+ * and any local process could read the pid and stop the queue daemon — swarm-887.
+ * It was also readable mid-write, so a client could parse a truncated file and
+ * conclude no daemon was running.
+ *
+ * O_EXCL on a fresh temporary makes the 0600 mode a property of a file this process
+ * created, never of an existing one, and the rename swaps the record in one step: a
+ * reader sees either the old complete record or the new one. Ownership follows from
+ * creation by this process; a pre-existing record owned by someone else cannot be
+ * inherited because it is replaced, not opened.
+ */
+function writeDaemonRecord(file, record) {
+  const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    const fd = openSync(temporary, 'wx', 0o600)
+    try {
+      writeSync(fd, `${JSON.stringify(record)}\n`)
+      fsyncSync(fd)
+    } finally { closeSync(fd) }
+    renameSync(temporary, file)
+  } catch (error) {
+    try { unlinkSync(temporary) } catch { /* never created, or already renamed */ }
+    throw error
+  }
 }
 
 function sendJson(res, status, value) {
@@ -1760,11 +1792,7 @@ async function submitAskPage(req, res, ask, answeredVia) {
 
   const daemonFile = join(stateDir(), 'daemon.json')
   mkdirSync(dirname(daemonFile), { recursive: true, mode: 0o700 })
-  writeFileSync(
-    daemonFile,
-    `${JSON.stringify({ port: actualPort, pid: process.pid, auth: authSecret, started_at: new Date().toISOString() })}\n`,
-    { mode: 0o600 },
-  )
+  writeDaemonRecord(daemonFile, { port: actualPort, pid: process.pid, auth: authSecret, started_at: new Date().toISOString() })
 
   const keepalive = setInterval(() => {
     for (const client of clients) client.write(': keepalive\n\n')
@@ -1822,10 +1850,25 @@ async function submitAskPage(req, res, ask, answeredVia) {
         if (ask?.status !== 'open' || ask.rechecked_at != null) return
         const sentAt = Date.now()
         if (!ask.origin?.pane_id) store.markRecheckUnreachable(ticket)
-        else if (await recheckNotice(ask, recheckAfterMs) === 'sent') store.markRechecked(ticket, sentAt)
-        else store.markRecheckFailed(ticket)
+        else {
+          const outcome = await recheckNotice(ask, recheckAfterMs)
+          if (outcome === 'sent') store.markRechecked(ticket, sentAt)
+          else if (outcome === 'unavailable' || outcome === 'no-recipient') {
+            // Nowhere to deliver: no hook-delivery binary on this host, or no pi-rooms
+            // recipient for the origin. An empty transport says nothing about the pane, so
+            // it must not become 'origin_unreachable' and must not hide the ask — the
+            // notice already logged one line naming what was missing.
+            store.markRecheckTransportUnavailable(ticket, outcome === 'unavailable' ? 'transport_unavailable' : 'no_recipient')
+          } else {
+            // The transport exists and refused the notice. Record the failure on the ask,
+            // keep it in today's queue, and stop retrying after three attempts: a delivery
+            // failure is an error state, never a statement that Alex has not replied.
+            store.markRecheckFailed(ticket, 'delivery_failed')
+            console.error(`unblock: recheck nudge for ${ticket} was not delivered (attempt ${store.get(ticket)?.recheck_failures ?? '?'} of 3); the ask stays in the queue`)
+          }
+        }
         const updated = store.get(ticket)
-        if (updated.set_aside_at !== ask.set_aside_at || updated.rechecked_at !== ask.rechecked_at) { changed = true; emitAsk(updated, updated.status) }
+        if (updated.set_aside_at !== ask.set_aside_at || updated.rechecked_at !== ask.rechecked_at || updated.recheck_error_at !== ask.recheck_error_at) { changed = true; emitAsk(updated, updated.status) }
       })
     }
     for (const ticket of store.weeklyCandidates(weeklyAfterMs)) {
