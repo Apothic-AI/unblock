@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import test from 'node:test'
+import { cliEnv } from './helpers/lane-env.js'
 
 const stateDir = mkdtempSync(join(tmpdir(), 'unblock-weekly-'))
 process.env.UNBLOCK_STATE_DIR = stateDir
@@ -50,7 +51,7 @@ const created = (res) => { assert.equal(res.response.status, 201, JSON.stringify
 /** Run the real CLI against the in-process daemon and capture its text output. */
 function cliText(args, env) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [cli, ...args], { env: { ...cliEnv(), ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = '', stderr = ''
     const timer = setTimeout(() => child.kill(), 20000)
     child.stdout.setEncoding('utf8').on('data', (c) => { stdout += c })

@@ -12,6 +12,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const at = '2026-09-29T21:00:00Z'
 const v2 = {
@@ -149,7 +150,7 @@ test('lanes put a live demo and a recording in the doc; video is served in range
       '```video', 'src: ./clip.webm', 'poster: poster.png', '```', 'Figure: The inbox, recorded on a phone.', '',
     ].join('\n'))
     const cli = (...args) => new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { cwd: tmpdir(), env: { ...process.env, UNBLOCK_PORT: String(h.port) } })
+      const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { cwd: tmpdir(), env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) } })
       let stdout = '', stderr = ''
       child.stdout.on('data', (c) => { stdout += c }); child.stderr.on('data', (c) => { stderr += c })
       child.on('error', reject); child.on('close', (status) => resolve({ status, stdout, stderr }))

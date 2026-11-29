@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { anchorInSection } from '../src/scope-doc.js'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const at = '2026-10-03T19:00:00Z'
 const sections = [{ id: 'title', heading: 'Demo scope', body_md: 'A small page.' }, { id: 'plan', heading: 'The plan', body_md: 'We build the page first.' }]
@@ -19,7 +20,7 @@ const scope = {
 
 function reply(port) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), 'scope', 'reply', 'demo', 'T1', '--rec', 'Review before shipping', '--why', 'Catch layout errors', 'I will add a review step.'], { env: { ...process.env, UNBLOCK_PORT: String(port) } })
+    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), 'scope', 'reply', 'demo', 'T1', '--rec', 'Review before shipping', '--why', 'Catch layout errors', 'I will add a review step.'], { env: { ...cliEnv(), UNBLOCK_PORT: String(port) } })
     let stdout = '', stderr = ''
     child.stdout.on('data', data => { stdout += data })
     child.stderr.on('data', data => { stderr += data })

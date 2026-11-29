@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { human, startScopeHarness } from './scope-harness.js'
 import { validateScope } from '../src/scope-doc.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const at = '2026-09-30T01:00:00Z'
 const scopeOf = (slug, extra = {}) => ({
@@ -71,7 +72,7 @@ test('a scope names its app: inferred from the slug until set, set by a lane, ke
     // 5. The CLI: `unblock scope app <slug> <app>` sets it; a bad name is a usage error (exit 2) and sends nothing;
     //    `unblock scope list --json` rows carry the app.
     const cli = (...args) => new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { env: { ...process.env, UNBLOCK_PORT: String(h.port) } })
+      const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) } })
       let stdout = '', stderr = ''
       child.stdout.on('data', (c) => { stdout += c }); child.stderr.on('data', (c) => { stderr += c })
       child.on('error', reject); child.on('close', (status) => resolve({ status, stdout, stderr }))

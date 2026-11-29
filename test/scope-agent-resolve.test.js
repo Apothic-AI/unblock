@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { anchorInSection } from '../src/scope-doc.js'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const at = '2026-09-30T14:00:00Z'
 const sections = [
@@ -38,7 +39,7 @@ test('a lane closes a comment once settled, says why, and can reopen it; his que
     return posted.json.thread.id
   }
   const cli = (...a) => new Promise((done, reject) => {
-    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...a], { env: { ...process.env, UNBLOCK_PORT: String(h.port) } })
+    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...a], { env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) } })
     let stdout = '', stderr = ''
     child.stdout.on('data', (c) => { stdout += c }); child.stderr.on('data', (c) => { stderr += c })
     child.on('error', reject); child.on('close', (status) => done({ status, stdout, stderr }))

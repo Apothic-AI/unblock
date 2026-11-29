@@ -12,6 +12,7 @@ import { human, startScopeHarness } from './scope-harness.js'
 import { applyConfig } from '../src/config.js'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { cliEnv } from './helpers/lane-env.js'
 
 const at = '2026-09-30T01:00:00Z'
 const scope = {
@@ -45,7 +46,7 @@ test('scope list and scope url emit the canonical link in url and keep the Studi
   delete process.env.UNBLOCK_SCOPE_LINK_TEMPLATE
   const h = await startScopeHarness(scope)
   const cli = (...args) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { env: { ...process.env, UNBLOCK_PORT: String(h.port) } })
+    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) } })
     let stdout = '', stderr = ''
     child.stdout.on('data', (c) => { stdout += c }); child.stderr.on('data', (c) => { stderr += c })
     child.on('error', reject); child.on('close', (status) => resolve({ status, stdout, stderr }))

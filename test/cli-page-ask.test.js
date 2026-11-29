@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after, before } from 'node:test'
+import { cliEnv } from './helpers/lane-env.js'
 
 const state = mkdtempSync(join(process.env.UNBLOCK_TEST_TMPDIR || tmpdir(), 'unblock-cli-page-'))
 process.env.UNBLOCK_STATE_DIR = state
@@ -25,7 +26,7 @@ const cli = join(import.meta.dirname, '..', 'bin', 'unblock.js')
 function run(args, input) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, ...args], {
-      env: { ...process.env, UNBLOCK_STATE_DIR: state }, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...cliEnv(), UNBLOCK_STATE_DIR: state }, stdio: ['pipe', 'pipe', 'pipe'],
     })
     let stdout = ''
     let stderr = ''

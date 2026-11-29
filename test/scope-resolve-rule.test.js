@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { anchorInSection } from '../src/scope-doc.js'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const RELAY = 'relay-e2e-0123456789abcdefghijklmnopqrstuv'
 const at = '2026-10-03T20:00:00Z'
@@ -48,7 +49,7 @@ test('a lane closes his comment only with his close words or the revision that m
     return put.json.revision
   }
   const cli = (...a) => new Promise((done, reject) => {
-    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...a], { env: { ...process.env, UNBLOCK_PORT: String(h.port) } })
+    const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...a], { env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) } })
     let stdout = '', stderr = ''
     child.stdout.on('data', (c) => { stdout += c }); child.stderr.on('data', (c) => { stderr += c })
     child.on('error', reject); child.on('close', (status) => done({ status, stdout, stderr }))

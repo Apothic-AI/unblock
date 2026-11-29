@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync, symlinkSync, rmSync, readFileSync, mkdirSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { cliEnv } from './helpers/lane-env.js'
 
 const state = mkdtempSync(join(process.env.UNBLOCK_TEST_TMPDIR || tmpdir(), 'unblock-v2-'))
 process.env.UNBLOCK_STATE_DIR = state
@@ -41,7 +42,7 @@ async function create(ask) { const result = await post('/api/asks', { ask }); as
 async function approve(ask, values = { verdict: 'approve' }) { return post('/api/answer', { ticket: ask.ticket, revision: ask.revision, values }, human) }
 
 function cli(...args) { return new Promise((resolve, reject) => {
-  const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin/unblock.js'), ...args], { env: { ...process.env, UNBLOCK_PORT: String(daemon.port), UNBLOCK_STATE_DIR: state, UNBLOCK_LINK_CLI: join(state, 'fake-link') } })
+  const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin/unblock.js'), ...args], { env: { ...cliEnv(), UNBLOCK_PORT: String(daemon.port), UNBLOCK_STATE_DIR: state, UNBLOCK_LINK_CLI: join(state, 'fake-link') } })
   let stdout = '', stderr = ''
   child.stdout.on('data', (chunk) => { stdout += chunk })
   child.stderr.on('data', (chunk) => { stderr += chunk })

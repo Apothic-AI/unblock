@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { anchorInSection } from '../src/scope-doc.js'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const at = '2026-10-01T15:00:00Z'
 const sections = [
@@ -55,7 +56,7 @@ esac
 function cliFor(h) {
   return (...args) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args],
-      { env: { ...process.env, UNBLOCK_PORT: String(h.port) } })
+      { env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) } })
     let stdout = '', stderr = ''
     child.stdout.on('data', (c) => { stdout += c }); child.stderr.on('data', (c) => { stderr += c })
     child.on('error', reject); child.on('close', (status) => resolve({ status, stdout, stderr }))

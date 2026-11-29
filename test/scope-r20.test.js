@@ -9,6 +9,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const at = '2026-09-30T01:00:00Z'
 const scope = {
@@ -64,7 +65,7 @@ test('scope patch refuses a heading {#id} that names another section; nothing is
   try {
     const work = mkdtempSync(join(tmpdir(), 'scope-r20-patch-'))
     const cli = (...args) => new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { cwd: work, env: { ...process.env, UNBLOCK_PORT: String(h.port) } })
+      const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { cwd: work, env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) } })
       let stdout = '', stderr = ''
       child.stdout.on('data', (c) => { stdout += c }); child.stderr.on('data', (c) => { stderr += c })
       child.on('error', reject); child.on('close', (status) => resolve({ status, stdout, stderr }))

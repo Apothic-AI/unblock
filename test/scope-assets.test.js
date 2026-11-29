@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, chmodSync, existsS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const at = '2026-09-29T21:00:00Z'
 const v2 = {
@@ -156,7 +157,7 @@ console.log(JSON.stringify({ ok: true, dir: out, shots, console_errors: [] }))
     chmodSync(fake, 0o755)
     const cli = (...args) => new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args],
-        { cwd: work, env: { ...process.env, UNBLOCK_PORT: String(h.port), UNBLOCK_PAGE_SHOT: fake } })
+        { cwd: work, env: { ...cliEnv(), UNBLOCK_PORT: String(h.port), UNBLOCK_PAGE_SHOT: fake } })
       let stdout = '', stderr = ''
       child.stdout.on('data', (c) => { stdout += c }); child.stderr.on('data', (c) => { stderr += c })
       child.on('error', reject); child.on('close', (status) => resolve({ status, stdout, stderr }))

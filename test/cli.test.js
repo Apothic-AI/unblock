@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { cliEnv } from './helpers/lane-env.js'
 
 const state = mkdtempSync(join(process.env.UNBLOCK_TEST_TMPDIR || tmpdir(), 'unblock-cli-'))
 process.env.UNBLOCK_STATE_DIR = state
@@ -12,10 +13,12 @@ process.env.UNBLOCK_SECRET_BACKEND = 'env'
 const { startDaemon } = await import('../src/daemon.js')
 const cli = join(import.meta.dirname, '..', 'bin', 'unblock.js')
 
-async function run(args, input) {
+// `lane` is identity this test asserts on, passed explicitly: the shared helper
+// scrubs inherited lane identity, so an ask can only carry what a test names.
+async function run(args, input, lane = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, ...args], {
-      env: { ...process.env, UNBLOCK_STATE_DIR: state }, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...cliEnv(lane), UNBLOCK_STATE_DIR: state }, stdio: ['pipe', 'pipe', 'pipe'],
     })
     let stdout = ''
     let stderr = ''
@@ -30,7 +33,7 @@ async function run(args, input) {
 
 async function runDetached(args, input) {
   const child = spawn(process.execPath, [cli, ...args], {
-    env: { ...process.env, UNBLOCK_STATE_DIR: state }, stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...cliEnv(), UNBLOCK_STATE_DIR: state }, stdio: ['pipe', 'pipe', 'pipe'],
   })
   let stdout = ''
   let stderr = ''
@@ -99,7 +102,7 @@ test('CLI files, lists, answers and closes asks through a real daemon', async ()
     const oldSession = process.env.CLAUDE_SESSION_ID
     process.env.UNBLOCK_AGENT = 'claude'
     process.env.CLAUDE_SESSION_ID = 'cli-decision'
-    const checked = await run(['check', '--json'])
+    const checked = await run(['check', '--json'], undefined, { CLAUDE_SESSION_ID: 'cli-decision' })
     assert.equal(checked.status, 0, checked.stderr)
     assert.equal(JSON.parse(checked.stdout).asks[0].ticket, decisionTicket)
     assert.equal(JSON.parse((await run(['show', decisionTicket, '--json'])).stdout).status, 'collected')

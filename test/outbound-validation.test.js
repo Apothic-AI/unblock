@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { cliEnv } from './helpers/lane-env.js'
 
 const state = mkdtempSync(join(tmpdir(), 'unblock-outbound-'))
 process.env.UNBLOCK_STATE_DIR = state
@@ -13,7 +14,7 @@ const { startDaemon } = await import('../src/daemon.js')
 function file(ask) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(import.meta.dirname, '../bin/unblock.js'), 'file', '-', '--json'],
-      { env: process.env, stdio: ['pipe', 'pipe', 'pipe'] })
+      { env: cliEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = '', stderr = ''
     child.stdout.on('data', data => { stdout += data })
     child.stderr.on('data', data => { stderr += data })

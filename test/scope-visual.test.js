@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { anchorInSection, slidesOf, validateScope } from '../src/scope-doc.js'
 import { normalizeAnchor } from '../src/scope-anchor.js'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })
 const crc32 = (buf) => { let c = 0xffffffff; for (const b of buf) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
 const chunk = (type, data) => { const head = Buffer.alloc(8); head.writeUInt32BE(data.length, 0); head.write(type, 4, 'ascii'); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, 'ascii'), data]))); return Buffer.concat([head, data, crc]) }
@@ -23,7 +24,7 @@ function png({ gps = false, salt = 0 } = {}) {
 test('visual slides import, spatial comments, crops and quote compatibility', async () => {
   const h = await startScopeHarness({ version: 2, slug: 'vis', title: 'Vis', kind: 'visual', pane: 'w5H:pT1', revision: 1, updated_at: '2026-10-08T12:00:00Z', doc: { sections: [{ id: 'title', heading: 'Vis', body_md: 'Deck for review.' }] }, threads: [] })
   const cli = (...args) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(process.cwd(), 'bin/unblock.js'), 'scope', ...args], { env: { ...process.env, UNBLOCK_PORT: String(h.port) } })
+    const child = spawn(process.execPath, [join(process.cwd(), 'bin/unblock.js'), 'scope', ...args], { env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) } })
     let stdout = '', stderr = ''
     child.stdout.on('data', b => { stdout += b }); child.stderr.on('data', b => { stderr += b })
     child.on('error', reject); child.on('close', code => resolve({ code, stdout, stderr }))

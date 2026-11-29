@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { cliEnv } from './helpers/lane-env.js'
 
 const state = mkdtempSync(join(process.env.UNBLOCK_TEST_TMPDIR || tmpdir(), 'unblock-session-'))
 process.env.UNBLOCK_STATE_DIR = state
@@ -38,7 +39,7 @@ const cookieOf = (result) => result.setCookie.split(';')[0]
 function cli(...args) {
   return spawnSync(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], {
     encoding: 'utf8',
-    env: { ...process.env, UNBLOCK_STATE_DIR: state },
+    env: { ...cliEnv(), UNBLOCK_STATE_DIR: state },
   })
 }
 

@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { anchorInSection } from '../src/scope-doc.js'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const CLI = join(import.meta.dirname, '..', 'bin', 'unblock.js')
 const at = '2026-10-03T21:00:00Z'
@@ -303,7 +304,7 @@ console.log(aliases[alias])
   const modelOf = (tag) => { const run = t.answerer.list().find((r) => r.prompt.match(/Q-\d+/g).at(-1) === tag); return run && run.args[run.args.indexOf('--model') + 1] }
   const answered = (n) => t.until(async () => (await t.get()).threads.filter((th) => agentMessages(th).some((m) => !m.pending)).length >= n, `${n} answers`)
   const cli = (args) => new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, ...args], { env: process.env })
+    const child = spawn(process.execPath, [CLI, ...args], { env: cliEnv() })
     let out = '', err = ''
     child.stdout.on('data', (d) => { out += d }); child.stderr.on('data', (d) => { err += d })
     child.on('close', (status) => resolve({ status, out, err }))
@@ -351,7 +352,7 @@ test('a second daemon start that loses the port leaves an in-flight answer alone
     await t.until(() => t.answerer.list().length === 1, 'answerer started')
     const second = spawn(process.execPath, ['--input-type=module', '-e',
       `const { startDaemon } = await import(${JSON.stringify(join(import.meta.dirname, '..', 'src', 'daemon.js'))}); try { await startDaemon({ port: ${t.h.port} }); console.log('listening') } catch (error) { console.log('lost', error.code) } process.exit(0)`],
-      { env: process.env })
+      { env: cliEnv() })
     let said = ''
     second.stdout.on('data', (d) => { said += d })
     await new Promise((resolve) => second.on('close', resolve))

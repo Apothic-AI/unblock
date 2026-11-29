@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { cliEnv } from './helpers/lane-env.js'
 
 const state = mkdtempSync(join(process.env.UNBLOCK_TEST_TMPDIR || tmpdir(), 'unblock-park-'))
 process.env.UNBLOCK_STATE_DIR = state
@@ -49,7 +50,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // needs a cadence that can observe the change promptly, not wait the round out.
 function park(title, key, extra = {}) {
   const child = spawn(process.execPath, [cli, 'park', '--json'], {
-    env: { ...process.env, UNBLOCK_STATE_DIR: state, UNBLOCK_PORT: String(port), UNBLOCK_PARK_POLL_MS: '400', ...extra },
+    env: { ...cliEnv(), UNBLOCK_STATE_DIR: state, UNBLOCK_PORT: String(port), UNBLOCK_PARK_POLL_MS: '400', ...extra },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   let stdout = '', stderr = ''

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { cliEnv as laneFreeEnv } from './helpers/lane-env.js'
 
 const stateDir = mkdtempSync(join(tmpdir(), 'unblock-autoremove-'))
 const scopingDir = join(stateDir, 'scoping')
@@ -105,8 +106,10 @@ async function until(check, ms = 4000) {
   return false
 }
 function cliEnv(extra = {}) {
-  const env = { ...process.env, ...extra }
-  for (const name of ['UNBLOCK_ORIGIN_PID', 'UNBLOCK_PORT', 'UNBLOCK_AUTH']) if (!(name in extra)) delete env[name]
+  // Lane identity is scrubbed by the shared helper (swarm-a66); a test that wants a
+  // pane or session passes it in `extra`, so it is deliberate instead of inherited.
+  const env = laneFreeEnv(extra)
+  for (const name of ['UNBLOCK_PORT', 'UNBLOCK_AUTH']) if (!(name in extra)) delete env[name]
   return env
 }
 function cliCommand(args, input, extra = {}) {

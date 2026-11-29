@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const run = promisify(execFile)
 const at = '2026-09-29T21:00:00Z'
@@ -100,7 +101,7 @@ console.log('{}')`)
     assert.equal(title.updated_at, first.find((s) => s.id === 'title').updated_at, 'an unchanged section keeps its stamp; a lane cannot set it')
 
     // 6. A lane rewords its own question (messages[0]); Alex's words are never reworded.
-    const cli = (...args) => run(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { env: { ...process.env, UNBLOCK_PORT: String(h.port) } })
+    const cli = (...args) => run(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) } })
     const edited = JSON.parse((await cli('scope', 'edit', 'demo', 'T1', '--text', 'Ship voice in the first cut?', '--json')).stdout).thread
     assert.equal(edited.messages[0].text, 'Ship voice in the first cut?')
     assert.equal(edited.messages.length, 2, 'no message is added')

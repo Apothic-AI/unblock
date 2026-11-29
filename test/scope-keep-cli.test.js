@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { startScopeHarness } from './scope-harness.js'
 import { docToMarkdown } from '../src/scope-doc.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const initial = {
   version: 2, slug: 'paper-kite', title: 'Paper kite', pane: '', revision: 1,
@@ -16,7 +17,7 @@ const initial = {
 function cli(h, ...args) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), 'scope', ...args], {
-      env: { ...process.env, UNBLOCK_PORT: String(h.port) },
+      env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) },
     })
     let stdout = '', stderr = ''
     child.stdout.on('data', (chunk) => { stdout += chunk })

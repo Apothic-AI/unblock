@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startScopeHarness } from './scope-harness.js'
 import { validateScope } from '../src/scope-doc.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const CLI = join(import.meta.dirname, '..', 'bin', 'unblock.js')
 const at = '2026-10-01T21:00:00Z'
@@ -36,7 +37,7 @@ function offline() {
   const temp = mkdtempSync(join(tmpdir(), 'unblock-tooling-'))
   const scopes = join(temp, 'scopes')
   mkdirSync(scopes)
-  return { temp, scopes, env: { ...process.env, UNBLOCK_STATE_DIR: join(temp, 'state'), UNBLOCK_CONFIG_DIR: join(temp, 'config'), UNBLOCK_PORT: '9', UNBLOCK_SCOPING_DIR: scopes, UNBLOCK_SECRET_BACKEND: 'env' } }
+  return { temp, scopes, env: { ...cliEnv(), UNBLOCK_STATE_DIR: join(temp, 'state'), UNBLOCK_CONFIG_DIR: join(temp, 'config'), UNBLOCK_PORT: '9', UNBLOCK_SCOPING_DIR: scopes, UNBLOCK_SECRET_BACKEND: 'env' } }
 }
 
 test('unblock scope with no args, --help, -h and help print usage without touching the daemon', async () => {

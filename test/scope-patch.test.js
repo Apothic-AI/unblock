@@ -10,6 +10,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const at = '2026-09-29T21:00:00Z'
 const v2 = {
@@ -77,7 +78,7 @@ test('a lane patches one section; checks match a doc write; parallel patches bot
     // 5. The CLI: a file holding one section (an optional heading line, then the body). Findings exit 2 and publish nothing.
     const work = mkdtempSync(join(tmpdir(), 'scope-patch-'))
     const cli = (...args) => new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { cwd: work, env: { ...process.env, UNBLOCK_PORT: String(h.port) } })
+      const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { cwd: work, env: { ...cliEnv(), UNBLOCK_PORT: String(h.port) } })
       let stdout = '', stderr = ''
       child.stdout.on('data', (c) => { stdout += c }); child.stderr.on('data', (c) => { stderr += c })
       child.on('error', reject); child.on('close', (status) => resolve({ status, stdout, stderr }))

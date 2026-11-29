@@ -10,9 +10,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { human, startScopeHarness } from './scope-harness.js'
+import { cliEnv } from './helpers/lane-env.js'
 
 const run = promisify(execFile)
-const cli = (...args) => run(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { env: process.env })
+const cli = (...args) => run(process.execPath, [join(import.meta.dirname, '..', 'bin', 'unblock.js'), ...args], { env: cliEnv() })
 
 const v2 = {
   version: 2, slug: 'demo', title: 'Demo scope', pane: 'w5H:pT1', revision: 1, updated_at: '2026-09-29T19:00:00Z',
