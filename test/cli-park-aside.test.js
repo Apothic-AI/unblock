@@ -123,10 +123,13 @@ test('park exits with the set-aside reason instead of polling to the deadline', 
 })
 
 test('park reports the same state when an ask is kept and hidden again', async () => {
-  const parked = park('Re-hidden ask', 'rehidden')
+  // Production cadence: the aside/keep/aside triple must land between two polls, so this
+  // case uses the 3 s interval a real park uses rather than the fast one the others set.
+  const parked = park('Re-hidden ask', 'rehidden', { UNBLOCK_PARK_POLL_MS: '3000' })
   try {
     const ticket = await filedTicket(parked, 'Re-hidden ask')
-    // Shown again, then hidden again — one request each, so both land inside one poll window.
+    // Shown again, then hidden again: one request each, well inside the 3 s poll window,
+    // so the poll that sees the ask sees the LAST state, not the first aside.
     assert.equal((await api(`/api/asks/${ticket}/aside`, { reason: 'first sweep' })).status, 200)
     assert.equal((await api(`/api/asks/${ticket}/keep`, {})).status, 200)
     assert.equal((await api(`/api/asks/${ticket}/aside`, { reason: 'weekly sweep again' })).status, 200)

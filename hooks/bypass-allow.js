@@ -130,7 +130,12 @@ function self(path) {
     || parts.some((part, i) => part === '.claude' && settings(i + 1))
 }
 
-const protectedTarget = (p) => ROOTS.has(p) || checkout(p) || self(p) || [CLAUDE, ...HOOKS].some((d) => within(d, p))
+// Case is part of the same spelling on a case-insensitive filesystem: on the Studio
+// machine physical('/users/ANEYMAN') resolves to /Users/aneyman, so folding here keeps
+// that refusal portable to a case-sensitive disk, where the case variant is simply a
+// different path — and refusing it is fail-closed, which is what this hook is for.
+const folded = new Set([...ROOTS].map((root) => root.toLowerCase()))
+const protectedTarget = (p) => ROOTS.has(p) || folded.has(p.toLowerCase()) || checkout(p) || self(p) || [CLAUDE, ...HOOKS].some((d) => within(d, p))
 
 // A word that names one path with no expansion left, as a physical path; null when ambiguous,
 // including a `..` that climbs out of a protected directory (repos/../../x).

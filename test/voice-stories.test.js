@@ -318,7 +318,11 @@ test('issue endpoint passes exact argv and body to the injected runner and retri
     return 'https://github.com/shelf-group/agent-rails/issues/3812\n'
   }
   const previousDry = process.env.UNBLOCK_ISSUE_DRY
+  const previousGh = process.env.UNBLOCK_GH
   delete process.env.UNBLOCK_ISSUE_DRY
+  // The binary is injected, so name it here instead of inferring which `gh` this
+  // machine happens to have: the assertion is about argv/body/retry, not discovery.
+  process.env.UNBLOCK_GH = '/opt/unblock-test/bin/gh'
   const issueDaemon = await startDaemon({ port: 0, issueRunner: runner })
   try {
     const request = await new Promise((resolve, reject) => {
@@ -334,7 +338,7 @@ test('issue endpoint passes exact argv and body to the injected runner and retri
     })
     assert.deepEqual(request, { status: 200, json: { number: 3812, url: 'https://github.com/shelf-group/agent-rails/issues/3812' } })
     assert.equal(calls.length, 2)
-    assert.equal(calls[0].binary, process.env.UNBLOCK_GH || join(process.env.HOME, '.local/bin/gh'))
+    assert.equal(calls[0].binary, '/opt/unblock-test/bin/gh')
     assert.deepEqual(calls[0].argv, ['issue', 'create', '-R', 'shelf-group/agent-rails', '--title', '[dashboard] Show dates', '--body-file', '-', '--label', 'dogfood-unblock'])
     assert.deepEqual(calls[1].argv, calls[0].argv.slice(0, -2))
     assert.match(calls[0].body, /^Filed by voice from the unblock panel by viewer@example\.test at \d{4}-\d\d-\d\dT[^\n]+\.\nAbout: dashboard\nOn screen: ub_abc123\n\nPlease show dates on the answered list\.\n\nPick-up: triage like any dogfood issue; comment 'fixed in <version>' when live\.\n$/)
@@ -343,5 +347,7 @@ test('issue endpoint passes exact argv and body to the injected runner and retri
     await issueDaemon.close()
     if (previousDry === undefined) delete process.env.UNBLOCK_ISSUE_DRY
     else process.env.UNBLOCK_ISSUE_DRY = previousDry
+    if (previousGh === undefined) delete process.env.UNBLOCK_GH
+    else process.env.UNBLOCK_GH = previousGh
   }
 })

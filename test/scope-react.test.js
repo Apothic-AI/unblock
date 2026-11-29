@@ -19,7 +19,10 @@ const sections = [
   { id: 'plan', heading: 'The plan', body_md: 'We run Sol medium for the build. Then the review.' },
 ]
 const scope = {
-  version: 2, slug: 'demo', title: 'Demo scope', pane: 'w5H:pT1', revision: 2, updated_at: at, doc: { sections },
+  // answerer: 'off' is explicit: these assertions are about the note's own lane-post
+  // delivery, and a responder (default on, spawned from a dev install) posts its own
+  // hand-off digest on a machine without that install, displacing them (swarm-dtm).
+  answerer: 'off', version: 2, slug: 'demo', title: 'Demo scope', pane: 'w5H:pT1', revision: 2, updated_at: at, doc: { sections },
   threads: [{ id: 'T1', anchor: anchorInSection(sections[1], 'Then the review'), author: 'agent', kind: 'question', status: 'open', recommendation: 'Sonnet', messages: [{ from: 'agent', text: 'Who reviews?', at }], created_at: at }],
 }
 

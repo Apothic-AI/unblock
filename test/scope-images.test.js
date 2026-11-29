@@ -20,7 +20,9 @@ const sections = [
 ]
 const on = (quote) => anchorInSection(sections[1], quote)
 const scope = {
-  version: 2, slug: 'demo', title: 'Demo scope', pane: 'w5H:pT1', revision: 2, updated_at: at, doc: { sections },
+  // answerer: 'off' is explicit: a responder (default on) posts its own hand-off digest
+  // when the machine has no answerer install, which displaces the note under test.
+  answerer: 'off', version: 2, slug: 'demo', title: 'Demo scope', pane: 'w5H:pT1', revision: 2, updated_at: at, doc: { sections },
   threads: [
     { id: 'T1', anchor: on('The runner is Executor'), author: 'agent', kind: 'question', status: 'open', recommendation: 'Executor', messages: [{ from: 'agent', text: 'Which runner?', at }], created_at: at },
     { id: 'T2', anchor: on('Then the review'), author: 'alex', kind: 'comment', status: 'open', messages: [{ from: 'alex', text: 'Who reviews?', at }], created_at: at },

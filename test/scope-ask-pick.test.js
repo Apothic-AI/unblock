@@ -33,7 +33,7 @@ test('pick: a bounded picker maps his note to a button; unsure or missing means 
   // A stand-in for `jev decide <elements.json> "<goal>"`: logs its args and the elements file, answers on his exact note.
   // The goal reads: The lane asked: "<question>". Alex replied: "<note>". Pick the button that matches what Alex meant.
   writeFileSync(bin, `#!/bin/sh
-printf '%s\\x1f%s\\x1f' "$1" "$3" >> '${log}'; cat "$2" >> '${log}'; printf '\\n' >> '${log}'
+printf '%s\\037%s\\037' "$1" "$3" >> '${log}'; cat "$2" >> '${log}'; printf '\\n' >> '${log}'
 case "$3" in
   *'Alex replied: "yes but only after E16"'*) echo '{"target":"take","confidence":0.82}';;
   *'Alex replied: "all lanes after the first clean day is fine"'*) echo '{"target":"option-1","confidence":0.77}';;

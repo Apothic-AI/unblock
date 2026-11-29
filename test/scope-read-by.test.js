@@ -18,7 +18,9 @@ const sections = [
   { id: 'title', heading: 'ChatGPT apps', body_md: 'Utility apps in ChatGPT.' },
   { id: 'plan', heading: 'The plan', body_md: 'We ship the calendar app first. Then the inbox app.' },
 ]
-const scope = { version: 2, slug: 'apps', title: 'ChatGPT apps', pane: 'w5H:pWB', revision: 3, updated_at: at, doc: { sections }, threads: [] }
+// answerer: 'off' is explicit: a responder (default on) posts its own hand-off digest when
+// the machine has no answerer install, which displaces the delivery this file asserts.
+const scope = { answerer: 'off', version: 2, slug: 'apps', title: 'ChatGPT apps', pane: 'w5H:pWB', revision: 3, updated_at: at, doc: { sections }, threads: [] }
 const LONG = 'The calendar app needs the free/busy view before anything else, and it must never book over a hold. ' + 'x'.repeat(200)
 
 async function harness({ agentName = 'Apps PM', exit = 0, stderr = '' } = {}) {

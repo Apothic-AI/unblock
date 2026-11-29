@@ -268,13 +268,13 @@ function askLines(ask, { focused, open, width }) {
         else row = next
       }
       if (row) lines.push([s(choiceIndent), s(row, dim)])
-      if (isFocus) for (const row of wrap('←/→ or number to choose · tab next · s sends', Math.max(16, width - visible(choiceIndent)))) lines.push([s(choiceIndent), s(row, faint)])
+      if (isFocus) for (const row of wrap('←/→ or number to choose · tab next field · s sends', Math.max(16, width - visible(choiceIndent)))) lines.push([s(choiceIndent), s(row, faint)])
     } else if (field.type === 'confirm') {
       const choiceIndent = '         '
       const labelRows = wrap(label, Math.max(16, width - visible(choiceIndent) - 8))
       lines.push([pointer, s(labelRows[0], isFocus ? bold : ''), s(`  ${state.value ? '▣ yes' : '□ no'}`, state.value ? ok : dim)])
       for (const row of labelRows.slice(1)) lines.push([s(choiceIndent), s(row, isFocus ? bold : '')])
-      if (isFocus) for (const row of wrap('space to toggle · tab next · s sends', Math.max(16, width - visible(choiceIndent)))) lines.push([s(choiceIndent), s(row, faint)])
+      if (isFocus) for (const row of wrap('space to toggle · tab next field · s sends', Math.max(16, width - visible(choiceIndent)))) lines.push([s(choiceIndent), s(row, faint)])
     } else {
       const shown = redactValue(field, state.value)
       const choiceIndent = '         '

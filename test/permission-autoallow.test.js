@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { ALLOW } from '../hooks/bypass-allow.js'
 
@@ -14,7 +15,10 @@ for (const d of ['jobs/.git', 'jobs/web']) mkdirSync(join(repos, d), { recursive
 symlinkSync(join(repos, 'jobs/web'), join(state, 'link'))
 const env = { ...process.env, UNBLOCK_STATE_DIR: state, UNBLOCK_CONFIG_DIR: join(state, 'config'), UNBLOCK_REPOS_ROOT: repos }
 delete env.HERDR_PANE_ID
-const UNBLOCK = '/Volumes/StudioExt/repos/personal/unblock'
+// The checkout this suite runs in, not the one the fixture was written on: the hook
+// protects its OWN hooks directory, so a hard-coded macOS path made the assertion
+// depend on the machine (swarm-dtm). dirname(dirname(test/)) is the component root.
+const UNBLOCK = realpathSync(fileURLToPath(new URL('..', import.meta.url)))
 const EXPECTED = '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
 const RULE_12 = 'Rule 12: delete by absolute path in its own command (rm -rf "${T:?}" with T absolute, or python shutil.rmtree); write probes to a script file and run bash <file>; never put rm inside a multi-line sh -c.'
 const DENIED = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: RULE_12 } } })
@@ -49,7 +53,7 @@ test('roots, main checkouts and Claude settings still ask, however written', () 
     'rm -rf /Volumes//StudioExt/repos/agent-rails', "printf '/Users\\n' | xargs rm -rf",
     'cd /Volumes/StudioExt/repos && rm -rf agent-rails', 'rm -rf ${HOME}',
     'echo x > ~/.claude/settings.json', 'echo x > ~/.claude/"settings.json"', 'cp a ~/.claude/"hooks"/x.js',
-    'cp a /Users/aneyman/.claude/hooks/x.js', 'rm -rf /Volumes/StudioExt/repos/personal/unblock/hooks',
+    'cp a /Users/aneyman/.claude/hooks/x.js', `rm -rf ${UNBLOCK}/hooks`,
     '/bin/rm -rf /Users', '/usr/bin/env rm -rf /Users', 'command rm -rf /Users', '\\rm -rf /Users',
     'echo x > ./.claude/settings.json']) {
     assert.equal(allowed(c), false, c)

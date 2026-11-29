@@ -32,6 +32,14 @@ const scopeWith = (slug) => ({
   ],
 })
 const QUOTE = 'yes, i approve the apps and agents scope. see it through <b>please</b>'
+// The relay time has to sit inside the daemon's 30-day hindsight window (a later
+// --at is refused with 'invalid at'), so it is relative to the run rather than a
+// fixed date that silently ages out. The ET label is the same formatting rule the
+// daemon applies, computed from the same instant; the behaviour under test is the
+// relay, not the timezone formatter.
+const relayAt = new Date(Date.now() - 45 * 60 * 1000)
+const relayIso = relayAt.toISOString()
+const relayEt = `${new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(relayAt)} ET`
 
 function stubs() {
   const dir = mkdtempSync(join(tmpdir(), 'pm-approve-stubs-'))
@@ -85,7 +93,7 @@ test('a PM relays Alex\'s approval with his words: approved for every reader, co
     assert.equal(lanePage.status, 403)
 
     // 3. Relay his approval with the time he said it.
-    const ok = await cli('scope', 'approve', 'demo', '--by', 'alex', '--quote', QUOTE, '--at', '2026-10-01T17:15:00Z')
+    const ok = await cli('scope', 'approve', 'demo', '--by', 'alex', '--quote', QUOTE, '--at', relayIso)
     assert.equal(ok.status, 0, ok.stderr)
     const scope = await get()
     const a = scope.approval
@@ -94,8 +102,8 @@ test('a PM relays Alex\'s approval with his words: approved for every reader, co
     assert.equal(a.via, 'pm-relay')
     assert.equal(a.quote, QUOTE, 'his words verbatim')
     assert.equal(a.comment, QUOTE, 'readers that show comment show his words')
-    assert.equal(Date.parse(a.at), Date.parse('2026-10-01T17:15:00Z'), 'when he said it, not when the PM ran the tool')
-    assert.equal(a.at_et, 'Oct 1, 1:15 PM ET')
+    assert.equal(Date.parse(a.at), Date.parse(relayIso), 'when he said it, not when the PM ran the tool')
+    assert.equal(a.at_et, relayEt)
     assert.equal(a.revision, 4)
     assert.equal(a.open, 2, 'approved with 2 open')
     assert.match(a.who, /pm-relay/)
@@ -105,10 +113,10 @@ test('a PM relays Alex\'s approval with his words: approved for every reader, co
     const approvalMd = readFileSync(join(dir, 'APPROVAL.md'), 'utf8')
     assert.ok(approvalMd.includes(QUOTE), 'APPROVAL.md carries his words')
     assert.match(approvalMd, /pm-relay/)
-    assert.match(approvalMd, /Oct 1, 1:15 PM ET/)
+    assert.ok(approvalMd.includes(relayEt), approvalMd)
     assert.match(approvalMd, /2 open/)
     const logged = readFileSync(index, 'utf8')
-    assert.match(logged, /## Approvals\n- Oct 1, 1:15 PM ET · demo r4 · approved · "yes, i approve the apps and agents scope/)
+    assert.ok(logged.includes(`## Approvals\n- ${relayEt} · demo r4 · approved · "yes, i approve the apps and agents scope`), logged)
 
     // 5. The tab leaves SCOPING, same as a page approval.
     await h.until(() => s.laneLines().includes('section w5H:tAB inflight --by alex --note scope approved r4'), 'the tab moves to IN FLIGHT')
@@ -164,10 +172,10 @@ test('MCP tools: unblock_scope_approve and unblock_scope_unapprove, quote and re
     assert.ok(missing.error || missing.result?.isError, 'an empty quote is refused')
     assert.equal((await get()).approval, undefined)
 
-    const ok = await call('tools/call', { name: 'unblock_scope_approve', arguments: { slug: 'mcpdemo', quote: 'this is good, approved', at: '2026-10-01T17:06:00Z' } })
+    const ok = await call('tools/call', { name: 'unblock_scope_approve', arguments: { slug: 'mcpdemo', quote: 'this is good, approved', at: relayIso } })
     assert.ok(!ok.error && !ok.result?.isError, JSON.stringify(ok))
     const a = (await get()).approval
-    assert.equal(a.via, 'pm-relay'); assert.equal(a.quote, 'this is good, approved'); assert.equal(a.at_et, 'Oct 1, 1:06 PM ET'); assert.equal(a.open, 2)
+    assert.equal(a.via, 'pm-relay'); assert.equal(a.quote, 'this is good, approved'); assert.equal(a.at_et, relayEt); assert.equal(a.open, 2)
 
     const undo = await call('tools/call', { name: 'unblock_scope_unapprove', arguments: { slug: 'mcpdemo', reason: 'test' } })
     assert.ok(!undo.error && !undo.result?.isError, JSON.stringify(undo))
