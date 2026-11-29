@@ -9,6 +9,17 @@ The queue is for real blockers. Everything on it costs the human attention, so
 everything on it must be something only they can do. The daemon enforces this:
 an ask without proof that you tried is rejected.
 
+## Who files
+
+Only a leader submits an unblock request. A worker that needs something only a
+human can provide tells its leader and keeps working: it does not submit one
+here, and it does not wait for an answer. If you are a worker reading this to
+file, stop — tell your leader what you need and carry on with what you can.
+
+A leader receiving one decides: file it here, clear it, or hand it back with the
+next step. That is the leader's call, not the worker's, and nothing else in this
+skill changes when the leader files.
+
 ## First, try to clear it yourself
 
 Before you file anything, work the problem:

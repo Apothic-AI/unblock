@@ -643,18 +643,54 @@ function scrubFieldBounce(raw) {
   return out
 }
 
+  /**
+   * Hand an answered ask back to the lane that filed it.
+   *
+   * Two outcomes used to be silence: an origin with no verified pid (nothing to
+   * prove the lane outlived the answer, so the notice was never attempted) and a
+   * verified origin whose lane has no pi-rooms address. Both left `routed_at` NULL
+   * with no record anywhere, so the answer existed in the database and nowhere else
+   * (swarm-28q, specimen ub_2fdkfn). Each now records `delivery: 'none'` with its own
+   * reason, so `unblock check` and `unblock list --aside` can say "answered, never
+   * delivered" and the two repairs stay distinguishable.
+   */
   async function routeFinished(ask, starts = processStarts(hasVerifiedPid(ask.origin) ? [ask.origin.pid] : [])) {
-    if (starts === null || ask.status !== 'answered' || !hasVerifiedPid(ask.origin) || ask.routed_at || sameProcess(ask.origin.pid, ask.origin.pid_start, starts)) return ask
+    if (ask.status !== 'answered' || ask.routed_at || ask.delivery === 'none') return ask
+    if (!hasVerifiedPid(ask.origin)) {
+      const undelivered = store.markUndelivered(ask.ticket, 'unarmed_origin')
+      if (undelivered?.undelivered_at && undelivered.undelivered_at !== ask.undelivered_at) {
+        console.error(`unblock: answer to ${ask.ticket} not delivered: the filing origin recorded no verified pid, so no finished-lane notice could be sent; collect it with unblock collect ${ask.ticket}`)
+        emitAsk(undelivered, undelivered.status)
+        emitQueue()
+      }
+      return undelivered
+    }
+    if (starts === null || sameProcess(ask.origin.pid, ask.origin.pid_start, starts)) return ask
     const attempts = routeFailures.get(ask.ticket) || 0
     if (attempts >= 3) return ask
-    if (ask.origin.pane_id && await originFinishedNotice(ask) === 'sent') {
-      const routed = store.markRouted(ask.ticket, ask.origin.pane_id)
-      emitAsk(routed, routed.status)
-      emitQueue()
-      return routed
+    if (ask.origin.pane_id) {
+      const outcome = await originFinishedNotice(ask)
+      if (outcome === 'sent') {
+        const routed = store.markRouted(ask.ticket, ask.origin.pane_id)
+        emitAsk(routed, routed.status)
+        emitQueue()
+        return routed
+      }
+      if (outcome === 'no-recipient') {
+        const undelivered = store.markUndelivered(ask.ticket, 'no_recipient')
+        console.error(`unblock: answer to ${ask.ticket} not delivered: no pi-rooms recipient for the lane that filed it (pane ${ask.origin.pane_id}); collect it with unblock collect ${ask.ticket}`)
+        emitAsk(undelivered, undelivered.status)
+        emitQueue()
+        return undelivered
+      }
     }
     routeFailures.set(ask.ticket, attempts + 1)
-    if (attempts + 1 === 3) console.error(`unblock: answer routing failed for ${ask.ticket}`)
+    if (attempts + 1 === 3) {
+      const undelivered = store.markUndelivered(ask.ticket, 'delivery_failed')
+      console.error(`unblock: answer routing failed for ${ask.ticket} after three attempts; collect it with unblock collect ${ask.ticket}`)
+      emitAsk(undelivered, undelivered.status)
+      emitQueue()
+    }
     return ask
   }
 
