@@ -434,6 +434,9 @@ async function park(args) {
   const link = stable(await request('/api/health'), ask.ticket)
   if (link) console.error(`waiting for ${ask.ticket}: ${link}`)
   const deadline = ask.expires_at || Date.now() + 24 * 60 * 60 * 1000
+  // 3s is the production cadence; a test that sets a state directly (aside, keep,
+  // aside again) needs a poll fast enough to observe the transition, not to wait it out.
+  const pollMs = Number(process.env.UNBLOCK_PARK_POLL_MS) > 0 ? Number(process.env.UNBLOCK_PARK_POLL_MS) : 3000
   for (;;) {
     const current = await request(`/api/asks/${encodeURIComponent(ask.ticket)}`)
     if (current.status === 'answered' || current.status === 'bounced') {
@@ -441,8 +444,16 @@ async function park(args) {
       return output({ ask: safe(result.ask), link }, answerText(result.ask))
     }
     if (['cancelled', 'expired', 'orphaned'].includes(current.status)) fail(`ask ${current.ticket} is ${current.status}`, 5)
+    // An ask the operator set aside is out of the queue: status stays open, but nobody
+    // can answer it, so waiting is waiting on nothing. This also covers an ask that was
+    // kept and hidden again, and it is re-checked every poll because keep clears the flag.
+    // Exit 7 is its own outcome: the ticket is still live, so the caller can bring it back.
+    if (current.set_aside_at != null) {
+      const reason = current.set_aside_reason ? ` (${current.set_aside_reason})` : ''
+      fail(`ask ${current.ticket} is set aside${reason}, so it is hidden from the operator queue and cannot be answered. Bring it back with: unblock keep ${current.ticket}`, 7)
+    }
     if (Date.now() >= deadline) fail(`timed out waiting for ${current.ticket}`, 1)
-    await new Promise((resolve) => setTimeout(resolve, 3000))
+    await new Promise((resolve) => setTimeout(resolve, pollMs))
   }
 }
 async function aside(args) {
