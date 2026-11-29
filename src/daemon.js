@@ -424,7 +424,7 @@ function runIssueCommand(binary, argv, body) {
   })
 }
 
-export async function startDaemon({ port, secretStore: injectedSecretStore, issueRunner = runIssueCommand } = {}) {
+export async function startDaemon({ port, secretStore: injectedSecretStore, issueRunner = runIssueCommand, onIdle } = {}) {
   // The config file fills in whatever the spawner's environment left unset,
   // so the daemon is reachable on its public origin no matter who started it.
   const config = applyConfig()
@@ -526,6 +526,16 @@ export async function startDaemon({ port, secretStore: injectedSecretStore, issu
   }
   let actualPort = port
   let isClosed = false
+  // Idle exit (swarm-d1n). A daemon a CLI, an MCP start or a test caused to start
+  // has no supervisor to reap it, so it used to outlive its client, and a test,
+  // forever: one ad-hoc daemon per run, each still listening. The window is opt-in
+  // (UNBLOCK_IDLE_EXIT_MS, milliseconds); with it unset the daemon is resident,
+  // which is the supervised production behaviour the unit asserts.
+  const idleRaw = Number(process.env.UNBLOCK_IDLE_EXIT_MS)
+  const idleExitMs = Number.isSafeInteger(idleRaw) && idleRaw >= 0 ? idleRaw : 0
+  let lastActivity = Date.now()
+  let activeRequests = 0
+  let idleFired = false
 
   const queueState = () => {
     const asks = store.list({ profile: '*', status: ['open', 'answered'] }).filter((ask) => ask.status === 'answered' || (ask.set_aside_at == null && ask.weekly_at == null))
@@ -666,7 +676,7 @@ function scrubFieldBounce(raw) {
         const entry = { at: Date.now(), closed: false }
         linkReads.set(ref, entry)
         try {
-          const gh = process.env.UNBLOCK_GH || (existsSync(join(homedir(), '.local/bin/gh')) ? join(homedir(), '.local/bin/gh') : '/opt/homebrew/bin/gh')
+          const gh = process.env.UNBLOCK_GH || (existsSync(join(homedir(), '.local/bin/gh')) ? join(homedir(), '.local/bin/gh') : 'gh')
           const output = await new Promise((resolve, reject) => execFile(gh, [ref.includes('/pull/') ? 'pr' : 'issue', 'view', ref, '--json', 'state'], { timeout: 20000 }, (error, stdout) => error ? reject(error) : resolve(stdout)))
           entry.closed = ['MERGED', 'CLOSED'].includes(JSON.parse(output).state)
           if (entry.closed) return 'link_closed'
@@ -1557,7 +1567,7 @@ async function submitAskPage(req, res, ask, answeredVia) {
         const title = `[${issue.about === 'dashboard' ? 'dashboard' : 'unblock'}] ${issue.title.trim()}`
         const viewer = (proxyIdentity(req) || sessionIdentity(req))?.login || 'local'
         const body = `Filed by voice from the unblock panel by ${viewer} at ${new Date().toISOString()}.\nAbout: ${issue.about}\nOn screen: ${issue.ticket || 'the list'}\n\n${issue.details}\n\nPick-up: triage like any dogfood issue; comment 'fixed in <version>' when live.\n`
-        const gh = process.env.UNBLOCK_GH || (existsSync(join(homedir(), '.local/bin/gh')) ? join(homedir(), '.local/bin/gh') : '/opt/homebrew/bin/gh')
+        const gh = process.env.UNBLOCK_GH || (existsSync(join(homedir(), '.local/bin/gh')) ? join(homedir(), '.local/bin/gh') : 'gh')
         const argv = ['issue', 'create', '-R', repo, '--title', title, '--body-file', '-', '--label', 'dogfood-unblock']
         try {
           let output
@@ -1687,6 +1697,17 @@ async function submitAskPage(req, res, ask, answeredVia) {
 
   const handleMcp = createHttpHandler()
   const server = http.createServer((req, res) => {
+    lastActivity = Date.now()
+    activeRequests += 1
+    let settled = false
+    const settle = () => {
+      if (settled) return
+      settled = true
+      activeRequests = Math.max(0, activeRequests - 1)
+      lastActivity = Date.now()
+    }
+    res.once('finish', settle)
+    res.once('close', settle)
     const route = req.url === '/mcp' ? handleMcp : handle
     route(req, res).catch((error) => {
       if (res.headersSent) return res.end()
@@ -1808,6 +1829,22 @@ async function submitAskPage(req, res, ask, answeredVia) {
   }
   const sweeper = setInterval(() => { sweep().catch(() => {}) }, sweepMs)
   sweeper.unref()
+
+  // A request in flight, or any open event stream, is a client: never exit under one.
+  // Streaming responses are not requests that finish, so they are counted separately
+  // (queue stream, per-ask streams, and the scope route's own listeners).
+  const openStreams = () => clients.size +
+    [...askClients.values()].reduce((count, listeners) => count + listeners.size, 0) +
+    (scopeRoutes.clientCount?.() ?? 0)
+  const idleTimer = idleExitMs > 0 ? setInterval(() => {
+    if (isClosed || idleFired) return
+    if (activeRequests > 0 || openStreams() > 0) { lastActivity = Date.now(); return }
+    if (Date.now() - lastActivity < idleExitMs) return
+    idleFired = true
+    console.error(`unblock: no clients and no requests for ${idleExitMs} ms; exiting (UNBLOCK_IDLE_EXIT_MS)`)
+    try { onIdle?.({ idleMs: idleExitMs, since: lastActivity }) } catch (error) { console.error(`unblock: idle exit handler failed: ${error?.message || error}`) }
+  }, Math.max(25, Math.min(1000, Math.floor(idleExitMs / 4)))) : null
+  idleTimer?.unref()
   let livedocApprovals = null
   if (process.env.UNBLOCK_LIVEDOC_APPROVALS === '1' ||
       (process.env.UNBLOCK_LIVEDOC_APPROVALS !== '0' && ROOT === daemonRoot())) {
@@ -1827,6 +1864,7 @@ async function submitAskPage(req, res, ask, answeredVia) {
     } catch { /* gone, unreadable or not ours: shutdown goes on */ }
     clearInterval(keepalive)
     clearInterval(sweeper)
+    if (idleTimer) clearInterval(idleTimer)
     livedocApprovals?.stop()
     await scopeRoutes.close()
     for (const client of clients) client.end()
@@ -1857,9 +1895,9 @@ async function submitAskPage(req, res, ask, answeredVia) {
  *     squatter instead, because the launchd copy is the one with the
  *     canonical env (public origin, trusted proxy) and must own the port.
  */
-async function startResilient() {
+async function startResilient({ onIdle } = {}) {
   try {
-    return await startDaemon({})
+    return await startDaemon({ onIdle })
   } catch (error) {
     if (error?.code !== 'EADDRINUSE') throw error
     // startDaemon has applied the config file by now, so the port is final.
@@ -1888,7 +1926,7 @@ async function startResilient() {
     for (let attempt = 0; attempt < 25; attempt += 1) {
       await new Promise((r) => setTimeout(r, 200))
       try {
-        return await startDaemon({})
+        return await startDaemon({ onIdle })
       } catch (retryError) {
         if (retryError?.code !== 'EADDRINUSE') throw retryError
       }
@@ -1898,7 +1936,16 @@ async function startResilient() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const daemon = await startResilient()
+  // The idle handler closes through the same path as a signal, so the port record and
+  // the store are released exactly as they are on SIGTERM — and it is wired here, not
+  // inside startDaemon, because an in-process test daemon must never exit its runner.
+  let daemon
+  daemon = await startResilient({
+    onIdle: async () => {
+      await daemon.close()
+      process.exit(0)
+    },
+  })
   const shutdown = async () => {
     await daemon.close()
     process.exit(0)

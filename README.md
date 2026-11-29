@@ -40,6 +40,8 @@ database, and answer UI. Agent integrations are clients of that service:
 
 The installed Studio daemon polls live-doc approvals every 60 seconds, logs them in the scoping INDEX, and moves approved tabs to In flight (`UNBLOCK_LIVEDOC_APPROVALS=0` disables it; `UNBLOCK_LIVEDOC_POLL_MS` sets the interval).
 
+A daemon started ad hoc — by the CLI, an MCP start, or a test — has no supervisor to reap it, so `UNBLOCK_IDLE_EXIT_MS` sets a window after which it exits 0 once it has no client (no request in flight and no open event stream) and no traffic. It is **unset by default**: the supervised production daemon is resident and only stops on a signal. Set it to a few thousand milliseconds where a throwaway daemon must not outlive the client that caused it.
+
 Day-old open asks go back to the filing lane once through pi-rooms (`inbox/<lane>/`, drained when that lane's session next starts); three-day-old asks move to the weekly decide-or-drop list and stop counting toward today. A recheck that fails three times is given up (`recheck_unavailable_at`). Configure the thresholds with `UNBLOCK_RECHECK_AFTER_MS` and `UNBLOCK_WEEKLY_AFTER_MS`. `UNBLOCK_LANE_POST_BIN` remains an explicit operator override: when set, that notifier is spawned instead of writing to the pi-rooms inbox.
 
 ## How it works

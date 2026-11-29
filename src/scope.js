@@ -1616,5 +1616,7 @@ export function createScopeRoutes({ store, webRoot, sendJson, sendText, readJson
     for (const entry of listeners.values()) for (const client of entry.clients) client.write(': keepalive\n\n')
   }
 
-  return { handle, close, keepalive, recover: recoverAnswerer }
+  // The idle-exit check counts stream listeners too: a page watching one scope is a
+  // client, even though its request never finishes (swarm-d1n).
+  return { handle, close, keepalive, recover: recoverAnswerer, clientCount: () => listeners.size }
 }
