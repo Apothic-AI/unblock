@@ -9,54 +9,25 @@
 // signal. When set, the daemon exits 0 after that many milliseconds with no client
 // and no request — where a client is a request in flight or any open event stream.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import http from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { cliEnv } from './helpers/lane-env.js'
+import { bootDaemonInstance, stopDaemonInstance } from './helpers/daemon-instance.mjs'
 
-const ROOT = join(import.meta.dirname, '..')
-const DAEMON = join(ROOT, 'src', 'daemon.js')
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-
-async function until(check, ms, what) {
-  const end = Date.now() + ms
-  while (Date.now() < end) {
-    const value = await check()
-    if (value) return value
-    await sleep(25)
-  }
-  assert.fail(`${what} did not happen within ${ms}ms`)
-}
 
 // The daemon as a separate process, because an idle exit calls process.exit and an
 // in-process daemon would take the test runner with it. That is also the shape the
 // defect had: a process nobody's harness owned.
+//
+// The process, its reaper and the scratch-dir cleanup live in the shared helper
+// (swarm-80z): the reaper used to be reachable only from the test body, so a test
+// that failed before its cleanup, or a runner that was interrupted, left the
+// daemon behind. `stop` here is now the same one that runs on `exit` and on a signal.
 async function boot(extra = {}) {
-  const state = mkdtempSync(join(tmpdir(), 'unblock-idle-'))
-  const child = spawn(process.execPath, [DAEMON], {
-    cwd: ROOT,
-    env: { ...cliEnv(), UNBLOCK_STATE_DIR: state, UNBLOCK_CONFIG_DIR: join(state, 'config'), UNBLOCK_SECRET_BACKEND: 'env', UNBLOCK_PORT: '0', ...extra },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  let output = ''
-  child.stdout.setEncoding('utf8').on('data', (data) => { output += data })
-  child.stderr.setEncoding('utf8').on('data', (data) => { output += data })
-  const closed = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal })))
-  const record = await until(() => {
-    try { return JSON.parse(readFileSync(join(state, 'daemon.json'), 'utf8')) } catch { return null }
-  }, 20_000, 'the daemon record')
-  assert.ok(record.port > 0, 'the daemon bound a port')
-  const alive = () => child.exitCode === null && child.signalCode === null
-  const stop = async () => {
-    if (alive()) child.kill('SIGTERM')
-    const result = await closed
-    rmSync(state, { recursive: true, force: true })
-    return result
-  }
-  return { child, state, record, closed, alive, stop, output: () => output }
+  const instance = await bootDaemonInstance({ env: extra })
+  return { ...instance, stop: () => stopDaemonInstance(instance) }
 }
 
 test('with no window set the daemon stays resident, as production runs it', async () => {

@@ -14,6 +14,17 @@ import { register, watcher } from '../hooks/lib.js'
 const PROTOCOL_VERSION = '2025-06-18'
 const SERVER_INFO = { name: 'unblock', version: '0.1.0' }
 const HOST = '127.0.0.1'
+/**
+ * The directory this module was loaded from, read once.
+ *
+ * `origin()` records the filer's cwd, and this module is also loaded by the
+ * daemon, which moves its own cwd off the launch directory after startup
+ * (swarm-80z). Reading it lazily would make an ask filed over the daemon's
+ * `/mcp` transport claim the state dir as its origin — a value that also decides
+ * the queue's project grouping. Captured here it is the launch directory, which
+ * is what it has always been.
+ */
+const LOADED_CWD = process.cwd()
 /** Start the daemon from the configured canonical checkout when there is one. */
 function daemonPath() {
   const root = daemonRoot()
@@ -125,7 +136,7 @@ function origin(identity = process.env) {
     tab_id: identity.HERDR_TAB_ID,
     workspace_id: identity.HERDR_WORKSPACE_ID,
     session_id: identity.HERDR_SESSION_ID || identity.CLAUDE_SESSION_ID,
-    cwd: process.cwd(),
+    cwd: LOADED_CWD,
     kind: process.env.UNBLOCK_ORIGIN_KIND,
   }
 }

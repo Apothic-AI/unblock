@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, statSync, openSync, readSync, closeSync, writeFileSync, renameSync, mkdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 
 import { promptPane, remoteScopeHost, scopePostCommand } from './pane-notice.js'
 import { appendApprovalIndex, approvedBy, moveTabToInflight } from './scope-approvals.js'
@@ -30,7 +30,9 @@ const compact = (text) => text.replace(/\s+/g, ' ').trim()
 const delay = (value, fallback) => Number(value) > 0 ? Number(value) : fallback
 
 export function createScopeRoutes({ store, webRoot, sendJson, sendText, readJson, requireHumanPath, proxyIdentity, relayIdentity = () => null }) {
-  const root = process.env.UNBLOCK_SCOPING_DIR || join(homedir(), '.agent-rails', 'scoping')
+  // Absolute, because the daemon moves its cwd off the launch directory after startup
+  // (swarm-80z): a relative scoping dir would name a different tree afterwards.
+  const root = resolve(process.env.UNBLOCK_SCOPING_DIR || join(homedir(), '.agent-rails', 'scoping'))
   const cache = new Map()
   const listeners = new Map()
   const liveItems = createLiveItems({ emit })
@@ -440,7 +442,7 @@ export function createScopeRoutes({ store, webRoot, sendJson, sendText, readJson
   // Estimate and actual rows for a doc with a build fence, read-only from the scoping chronicle's ESTIMATES.jsonl.
   function buildActuals(slug, scope) {
     if (!scope?.doc?.sections?.some((section) => buildFences(section.body_md).length)) return {}
-    const file = process.env.UNBLOCK_ESTIMATES_FILE || join(root, 'factory-program', 'CONTEXT', 'ESTIMATES.jsonl')
+    const file = resolve(process.env.UNBLOCK_ESTIMATES_FILE || join(root, 'factory-program', 'CONTEXT', 'ESTIMATES.jsonl'))
     const rows = []
     try {
       for (const line of readFileSync(file, 'utf8').split('\n')) {

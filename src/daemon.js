@@ -43,8 +43,13 @@ function webRoot() {
 }
 const MAX_BODY_BYTES = 1024 * 1024
 
+/**
+ * Always absolute, because the daemon moves its own cwd off the launch directory
+ * (swarm-80z, see leaveLaunchDirectory): a relative UNBLOCK_STATE_DIR would name
+ * one directory before the move and a different one after it.
+ */
 export function stateDir() {
-  return (
+  return resolve(
     process.env.UNBLOCK_STATE_DIR ||
     join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'unblock')
   )
@@ -456,7 +461,7 @@ function runIssueCommand(binary, argv, body) {
   })
 }
 
-export async function startDaemon({ port, secretStore: injectedSecretStore, issueRunner = runIssueCommand, onIdle } = {}) {
+export async function startDaemon({ port, secretStore: injectedSecretStore, issueRunner = runIssueCommand, onIdle, onStateDirGone } = {}) {
   // The config file fills in whatever the spawner's environment left unset,
   // so the daemon is reachable on its public origin no matter who started it.
   const config = applyConfig()
@@ -568,6 +573,7 @@ export async function startDaemon({ port, secretStore: injectedSecretStore, issu
   let lastActivity = Date.now()
   let activeRequests = 0
   let idleFired = false
+  let stateDirGoneFired = false
 
   const queueState = () => {
     const asks = store.list({ profile: '*', status: ['open', 'answered'] }).filter((ask) => ask.status === 'answered' || (ask.set_aside_at == null && ask.weekly_at == null))
@@ -732,7 +738,8 @@ function scrubFieldBounce(raw) {
       if (ref.startsWith('scope:')) {
         const [, slug, id] = ref.match(/^scope:([^#]+)#(T\d+)$/)
         try {
-          const doc = JSON.parse(readFileSync(join(process.env.UNBLOCK_SCOPING_DIR || join(homedir(), '.agent-rails/scoping'), slug, 'scope.json'), 'utf8'))
+          const scopingDir = resolve(process.env.UNBLOCK_SCOPING_DIR || join(homedir(), '.agent-rails/scoping'))
+          const doc = JSON.parse(readFileSync(join(scopingDir, slug, 'scope.json'), 'utf8'))
           if (doc.threads?.some((thread) => thread.id === id && thread.status === 'resolved')) return 'thread_resolved'
         } catch {}
       } else {
@@ -1924,6 +1931,22 @@ async function submitAskPage(req, res, ask, answeredVia) {
     try { onIdle?.({ idleMs: idleExitMs, since: lastActivity }) } catch (error) { console.error(`unblock: idle exit handler failed: ${error?.message || error}`) }
   }, Math.max(25, Math.min(1000, Math.floor(idleExitMs / 4)))) : null
   idleTimer?.unref()
+  // A state dir that disappears while the daemon runs (swarm-80z). Measured: five
+  // scratch dirs from test instances on 2026-11-28, and one daemon still serving one
+  // of them 1d15h after its test ended — no clients, nothing to serve, the queue file
+  // unlinked underneath it. A harness reaper cannot cover a harness that was killed,
+  // so the daemon watches the directory it owns and the host decides what to do: the
+  // entry point exits, an in-process test daemon only reports (it must never exit its
+  // runner, exactly as with the idle handler).
+  const watchedStateDir = stateDir()
+  const stateDirTimer = setInterval(() => {
+    if (isClosed || stateDirGoneFired) return
+    if (existsSync(watchedStateDir)) return
+    stateDirGoneFired = true
+    console.error(`unblock: state dir ${watchedStateDir} is gone; exiting`)
+    try { onStateDirGone?.({ stateDir: watchedStateDir }) } catch (error) { console.error(`unblock: state dir exit handler failed: ${error?.message || error}`) }
+  }, 250)
+  stateDirTimer.unref()
   let livedocApprovals = null
   if (process.env.UNBLOCK_LIVEDOC_APPROVALS === '1' ||
       (process.env.UNBLOCK_LIVEDOC_APPROVALS !== '0' && ROOT === daemonRoot())) {
@@ -1943,6 +1966,7 @@ async function submitAskPage(req, res, ask, answeredVia) {
     } catch { /* gone, unreadable or not ours: shutdown goes on */ }
     clearInterval(keepalive)
     clearInterval(sweeper)
+    clearInterval(stateDirTimer)
     if (idleTimer) clearInterval(idleTimer)
     livedocApprovals?.stop()
     await scopeRoutes.close()
@@ -1974,9 +1998,9 @@ async function submitAskPage(req, res, ask, answeredVia) {
  *     squatter instead, because the launchd copy is the one with the
  *     canonical env (public origin, trusted proxy) and must own the port.
  */
-async function startResilient({ onIdle } = {}) {
+async function startResilient({ onIdle, onStateDirGone } = {}) {
   try {
-    return await startDaemon({ onIdle })
+    return await startDaemon({ onIdle, onStateDirGone })
   } catch (error) {
     if (error?.code !== 'EADDRINUSE') throw error
     // startDaemon has applied the config file by now, so the port is final.
@@ -2005,7 +2029,7 @@ async function startResilient({ onIdle } = {}) {
     for (let attempt = 0; attempt < 25; attempt += 1) {
       await new Promise((r) => setTimeout(r, 200))
       try {
-        return await startDaemon({ onIdle })
+        return await startDaemon({ onIdle, onStateDirGone })
       } catch (retryError) {
         if (retryError?.code !== 'EADDRINUSE') throw retryError
       }
@@ -2014,17 +2038,60 @@ async function startResilient({ onIdle } = {}) {
   }
 }
 
+/**
+ * Leave the directory this daemon was launched from (swarm-80z).
+ *
+ * A daemon keeps its launch cwd for its whole life, and a cwd is a hold on a
+ * directory: specimen pid 3601955, launched from
+ * `~/Code/yellowstone-wt/unblock-p2/src/herdr-plugins/unblock` on Nov 28, still
+ * there 1d15h later — which is why that one git worktree could not be removed
+ * while 86 others could.
+ *
+ * Nothing here resolves a relative path at startup time: the module root comes
+ * from `import.meta.url`, the state and config dirs from absolute env values (or
+ * homedir), every other file from those, and relative `import()` specifiers from
+ * the module URL. The one cwd consumer, the origin recorded by the `/mcp`
+ * transport, captured its value at import. So this changes no resolution — and
+ * the target is the state dir rather than `/` so that a relative path which
+ * somehow slipped in would land inside a directory this daemon owns and created,
+ * instead of at the filesystem root.
+ */
+function leaveLaunchDirectory() {
+  const launch = process.cwd()
+  const target = stateDir()
+  for (const dir of [target, '/']) {
+    try {
+      process.chdir(dir)
+      if (dir !== target) console.error(`unblock: ${target} cannot be a cwd; moved from ${launch} to /`)
+      return
+    } catch { /* the state dir was removed, or is not ours: fall back to / */ }
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  // The idle handler closes through the same path as a signal, so the port record and
-  // the store are released exactly as they are on SIGTERM — and it is wired here, not
-  // inside startDaemon, because an in-process test daemon must never exit its runner.
+  // Pin the state dir once, absolute, before anything is opened. Four modules in
+  // this tree carry their own copy of the lookup (auth, mcp, rails-auth, store);
+  // after leaveLaunchDirectory a relative value would name a different directory
+  // than the one this process has been writing to.
+  process.env.UNBLOCK_STATE_DIR = stateDir()
+  if (process.env.UNBLOCK_CONFIG_DIR) process.env.UNBLOCK_CONFIG_DIR = resolve(process.env.UNBLOCK_CONFIG_DIR)
+  // The idle and state-dir handlers close through the same path as a signal, so the port
+  // record and the store are released exactly as they are on SIGTERM — and they are wired
+  // here, not inside startDaemon, because an in-process test daemon must never exit its runner.
   let daemon
   daemon = await startResilient({
     onIdle: async () => {
       await daemon.close()
       process.exit(0)
     },
+    // The queue lives in the state dir; with it gone there is nothing to serve and
+    // nobody left who could ask for anything.
+    onStateDirGone: async () => {
+      await daemon.close()
+      process.exit(0)
+    },
   })
+  leaveLaunchDirectory()
   const shutdown = async () => {
     await daemon.close()
     process.exit(0)

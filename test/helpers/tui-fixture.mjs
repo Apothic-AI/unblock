@@ -3,11 +3,15 @@
  * against real data. Nothing touches the real queue: the state dir is a temp
  * dir and the daemon binds port 0.
  *
- * Returns { env, ask, close } — `close()` stops the daemon.
+ * Returns { env, ask, close } — `close()` stops the daemon and removes the temp
+ * dir. The dir is tracked by the shared reaper as well (swarm-80z): this fixture
+ * created one per boot and removed none, and 919 `unblock-frame-*` dirs had piled
+ * up in the temp dir by 2026-11-30.
  */
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { trackScratchDir } from './daemon-instance.mjs'
 
 export const LONG_ASK = {
   kind: 'park', purpose: 'question', only_you: 'judgment', project: 'wrap-test',
@@ -36,7 +40,7 @@ export async function bootFixtureDaemon({
   // fallback rendering is what an existing test sees.
   origin = { agent: 'codex', workspace_name: 'wrap-test', pane_id: '1' },
 } = {}) {
-  const stateDir = mkdtempSync(join(tmpdir(), 'unblock-frame-'))
+  const stateDir = trackScratchDir(mkdtempSync(join(tmpdir(), 'unblock-frame-')))
   process.env.UNBLOCK_STATE_DIR = stateDir
   process.env.UNBLOCK_CONFIG_DIR = join(stateDir, 'config')
   process.env.UNBLOCK_SECRET_BACKEND = 'env'
@@ -75,7 +79,10 @@ export async function bootFixtureDaemon({
       UNBLOCK_PORT: String(daemon.port),
       UNBLOCK_AUTH: auth,
     },
-    close: () => daemon.close?.(),
+    close: async () => {
+      await daemon.close?.()
+      rmSync(stateDir, { recursive: true, force: true })
+    },
     // For tests that need to talk to the same throwaway daemon themselves (e.g.
     // to fetch a URL the TUI printed).
     base,
