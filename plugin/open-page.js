@@ -17,6 +17,7 @@
  * always a usable answer, and a person at a keyboard must never be left with a
  * silent no-op. Rollout notes: docs/tui-open-page.md.
  */
+import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -186,11 +187,15 @@ const GRAPHICS_MARKERS = [
 ]
 
 /**
- * Can the terminal this pane is in render a pixel page?
+ * Is there evidence that the terminal this pane is in can render a pixel page?
  *
- * The answer is "yes" only on evidence, and "cannot tell" is treated as NO —
- * because the fallback is a half-block ANSI render of an HTML page, which is
- * exactly what this feature must never emit.
+ * This is an EXPLANATION helper now, not a gate. The TUI attempts the pane
+ * whenever pixel is present and lets `verifyPaneRunning` find out whether it
+ * loaded, because "cannot tell" is the normal answer inside herdr (see below)
+ * and refusing on it made `o` a dead end on a terminal that can never satisfy
+ * it. This function's verdict is used after a failed attempt — to say whether
+ * the failure is explained by the terminal — and `$UNBLOCK_KITTY_GRAPHICS` stays
+ * a supported override so an operator can assert either direction.
  *
  * Evidence, in order:
  *   $UNBLOCK_KITTY_GRAPHICS=1|0   an explicit statement from the operator
@@ -226,6 +231,101 @@ export function kittyGraphics({ env = process.env, files } = {}) {
     if (test(oneLine(env[name]))) return { supported: true, reason: label }
   }
   return { supported: false, reason: `cannot tell — no kitty-graphics marker (TERM=${env.TERM || 'unset'})` }
+}
+
+/** The desktop's own opener, most explicit first: `open` is macOS, and
+ *  `gio open` is the GLib/GNOME call that works where `xdg-open` is absent. */
+const BROWSER_OPENERS = [
+  ['xdg-open', []],
+  ['open', []],
+  ['gio', ['open']],
+]
+
+/**
+ * Open the page in the operator's own browser.
+ *
+ * The pane is the good path — a page ask is answerable in a pixel pane beside
+ * the queue. It is not always a *reachable* path: pixel is optional, and kitty
+ * graphics is a property of the OUTER terminal that a herdr pane cannot see, so
+ * a terminal that will never implement the protocol (GNOME Terminal, the only
+ * emulator on this host) can only ever get "cannot tell". Printing the URL and
+ * stopping there is a dead end on such a terminal: nothing opens, and a URL
+ * wrapped across a narrow footer is not even copyable.
+ *
+ * So this is an ADDITIONAL path, never a replacement — the pane is still taken
+ * whenever pixel and kitty graphics are both there. All this says is "open the
+ * same ticket-scoped URL in the browser this desktop already has".
+ *
+ * Order, most explicit first:
+ *
+ *   $UNBLOCK_BROWSER   a command word, arguments allowed (the seam a test or an
+ *                      operator uses to name a browser the list cannot guess)
+ *   xdg-open           the Linux desktop opener
+ *   open               macOS
+ *   gio open           the GLib/GNOME fallback where xdg-open is absent
+ *
+ * Spawned detached with stdio ignored and never awaited: a browser that takes
+ * two seconds to paint must not stall the TUI, and one that will never appear
+ * must not throw into it. The answer is `{ ok, via, error }` and it describes
+ * the launch, not the browser's own health.
+ *
+ * On Linux with neither DISPLAY nor WAYLAND_DISPLAY there is no session to open
+ * anything into, so nothing is spawned and the reason comes back instead of a
+ * command that is certain to fail.
+ */
+export function openInBrowser(url, { env = process.env, platform = process.platform, spawnFn = spawn } = {}) {
+  const target = oneLine(url)
+  if (!target) return { ok: false, via: null, error: 'no page URL' }
+
+  // An explicit statement wins, and it is the one tier that does not depend on
+  // what this machine happens to have installed.
+  const override = oneLine(env.UNBLOCK_BROWSER)
+  if (override) {
+    const [command, ...args] = override.split(/\s+/)
+    const found = onPath(command, env, executable)
+    if (!found) {
+      return { ok: false, via: 'UNBLOCK_BROWSER', error: `UNBLOCK_BROWSER=${override} is not an executable` }
+    }
+    return launchBrowser(found, args, target, { env, spawnFn, via: 'UNBLOCK_BROWSER' })
+  }
+
+  if (platform === 'linux' && !oneLine(env.DISPLAY) && !oneLine(env.WAYLAND_DISPLAY)) {
+    return {
+      ok: false,
+      via: null,
+      error: 'no graphical session (DISPLAY and WAYLAND_DISPLAY are both unset)',
+    }
+  }
+
+  const missing = []
+  for (const [command, args] of BROWSER_OPENERS) {
+    const found = onPath(command, env, executable)
+    if (!found) {
+      missing.push(command)
+      continue
+    }
+    return launchBrowser(found, args, target, { env, spawnFn, via: [command, ...args].join(' ') })
+  }
+  return { ok: false, via: null, error: `no browser opener on PATH (tried ${missing.join(', ')})` }
+}
+
+/**
+ * Start the opener and walk away.
+ *
+ * A browser that disappears between the PATH lookup and the exec reports ENOENT
+ * asynchronously, and an unhandled 'error' event would take the TUI down with
+ * it, so the handler is attached here and the child is unreferenced: nothing in
+ * this process waits for, or is held open by, a browser.
+ */
+function launchBrowser(command, args, url, { env, spawnFn, via }) {
+  try {
+    const child = spawnFn(command, [...args, url], { detached: true, stdio: 'ignore', env })
+    child?.on?.('error', () => {})
+    child?.unref?.()
+    return { ok: true, via, error: null }
+  } catch (error) {
+    return { ok: false, via, error: error?.message || String(error) }
+  }
 }
 
 /** POSIX single-quote a shell word. Sending a URL into a pane is sending it
@@ -281,6 +381,12 @@ export const PANE_VERIFY_ATTEMPTS = 7
 /** What a dead pixel leaves in the pane. A merely slow page has none of these. */
 const CRASH_MARKERS = [
   /pixel crashed[^\n]*/i,
+  // pixel running with its ANSI cell renderer: it says so itself, in the words
+  // "degraded renderer \"cells\" — this terminal cannot show a page". A
+  // half-block render of an HTML page is not a page, so a pane showing one is a
+  // failed open — this is the failure detected on the terminal, replacing the
+  // guess the visual gate used to make before trying.
+  /degraded renderer[^\n]*/i,
   /ERR_[A-Z_]{3,}[^\n]*/,
   /require\(\) cannot be used[^\n]*/i,
   /Cannot find module[^\n]*/i,

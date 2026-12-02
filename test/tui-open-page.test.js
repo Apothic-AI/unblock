@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import {
-  PIXEL_APP, herdrConfigFiles, kittyGraphics, kittyGraphicsSwitch, openPagePane,
+  PIXEL_APP, herdrConfigFiles, kittyGraphics, kittyGraphicsSwitch, openInBrowser, openPagePane,
   pixelCommand, pixelModuleEntry, resolvePixel, shellQuote,
 } from '../plugin/open-page.js'
 import { bootFixtureDaemon } from './helpers/tui-fixture.mjs'
@@ -179,6 +179,85 @@ test('kitty graphics needs evidence; "cannot tell" is unsupported', () => {
   }
   // iTerm2 speaks its own inline-image protocol, not kitty's: no false positive.
   assert.equal(kittyGraphics({ env: { TERM: 'xterm-256color', TERM_PROGRAM: 'iTerm.app', UNBLOCK_KITTY_GRAPHICS: '' }, files: [] }).supported, false)
+})
+
+test('a browser is resolved in the documented order, detached, and never throws', () => {
+  const bin = dir()
+  const mk = (name) => {
+    const file = join(bin, name)
+    writeFileSync(file, '#!/bin/sh\n', { mode: 0o755 })
+    return file
+  }
+  const stub = mk('browser-stub')
+  mk('xdg-open')
+  mk('open')
+  mk('gio')
+  const url = 'http://127.0.0.1:4488/u/tok/api/asks/ub_1/page'
+  const calls = []
+  const spawnFn = (command, args, options) => {
+    calls.push({ command, args, options })
+    return { on() {}, unref() {} }
+  }
+
+  // $UNBLOCK_BROWSER wins and is a command word: its arguments go before the URL.
+  const viaOverride = openInBrowser(url, {
+    env: { UNBLOCK_BROWSER: `${stub} --new-window`, PATH: bin, DISPLAY: ':1' },
+    spawnFn,
+  })
+  assert.deepEqual(viaOverride, { ok: true, via: 'UNBLOCK_BROWSER', error: null })
+  assert.equal(calls.at(-1).command, stub)
+  assert.deepEqual(calls.at(-1).args, ['--new-window', url])
+  // Detached, silent, and holding nothing open: the TUI never waits for a browser.
+  assert.equal(calls.at(-1).options.detached, true)
+  assert.equal(calls.at(-1).options.stdio, 'ignore')
+
+  // Otherwise xdg-open, then macOS open, then the GLib/GNOME fallback — each one
+  // only when it is actually there.
+  assert.equal(openInBrowser(url, { env: { PATH: bin, DISPLAY: ':1' }, spawnFn }).via, 'xdg-open')
+  const onlyOpen = dir()
+  writeFileSync(join(onlyOpen, 'open'), '#!/bin/sh\n', { mode: 0o755 })
+  assert.equal(openInBrowser(url, { env: { PATH: onlyOpen, DISPLAY: ':1' }, spawnFn }).via, 'open')
+  const onlyGio = dir()
+  writeFileSync(join(onlyGio, 'gio'), '#!/bin/sh\n', { mode: 0o755 })
+  const viaGio = openInBrowser(url, { env: { PATH: onlyGio, DISPLAY: ':1' }, spawnFn })
+  assert.equal(viaGio.via, 'gio open')
+  assert.deepEqual(calls.at(-1).args, ['open', url])
+
+  // A set-but-broken override is reported, not silently replaced: the operator
+  // (or the test) meant that browser.
+  const broken = openInBrowser(url, { env: { UNBLOCK_BROWSER: '/nonexistent/browser', PATH: bin, DISPLAY: ':1' }, spawnFn })
+  assert.equal(broken.ok, false)
+  assert.match(broken.error, /not an executable/)
+
+  // No opener anywhere: a reason, not a throw.
+  const noneFound = openInBrowser(url, { env: { PATH: dir(), DISPLAY: ':1' }, spawnFn })
+  assert.equal(noneFound.ok, false)
+  assert.match(noneFound.error, /no browser opener on PATH/)
+
+  // Linux with no graphical session: nothing is spawned, because it is certain
+  // to fail; the reason is the answer.
+  const before = calls.length
+  const headless = openInBrowser(url, { env: { PATH: bin }, platform: 'linux', spawnFn })
+  assert.equal(headless.ok, false)
+  assert.match(headless.error, /DISPLAY and WAYLAND_DISPLAY/)
+  assert.equal(calls.length, before, 'no command is started that cannot work')
+
+  // An async ENOENT between the PATH lookup and the exec must not become an
+  // unhandled 'error' event in the TUI.
+  const events = []
+  openInBrowser(url, {
+    env: { PATH: bin, DISPLAY: ':1' },
+    spawnFn: () => ({ on: (name) => events.push(name), unref() {} }),
+  })
+  assert.deepEqual(events, ['error'], 'the launch error is absorbed')
+
+  // A spawn that throws synchronously is a returned failure too.
+  const threw = openInBrowser(url, {
+    env: { PATH: bin, DISPLAY: ':1' },
+    spawnFn: () => { throw new Error('EACCES: no exec permission') },
+  })
+  assert.equal(threw.ok, false)
+  assert.match(threw.error, /EACCES/)
 })
 
 test('the split is herdr pane.split + pane.send_input, on the exact URL', async () => {
@@ -407,9 +486,19 @@ test('package.json still declares no runtime dependency, and its bytes are uncha
 
 /** A herdr stand-in that speaks the real shape: one JSON-RPC request per
  *  connection, one reply, then the server closes it. Every call is recorded. */
-async function fakeHerdr() {
+async function fakeHerdr({ degrade = false } = {}) {
   const socketPath = join(dir(), 'herdr.sock')
   const calls = []
+  let sent = false
+  // What a terminal without kitty graphics actually produces: pixel starts,
+  // picks its ANSI cell renderer, and says so in its own words. The pane is
+  // open, so this is not a crash the human would notice — it is the failure the
+  // launcher has to detect and turn into something useful.
+  const degraded = [
+    '~ $ node /opt/pixel /p/plugin/pixel-app.cjs -- http://127.0.0.1/page',
+    'degraded renderer "cells" — this terminal cannot show a page',
+    '~ $',
+  ].join('\n')
   const server = net.createServer((socket) => {
     let buf = ''
     socket.on('data', (chunk) => {
@@ -423,11 +512,12 @@ async function fakeHerdr() {
         socket.end()
         return
       }
+      if (request.method === 'pane.send_input') sent = true
       const result = request.method === 'pane.split'
         ? { pane: { pane_id: 'wFAKE:p9' } }
-        : request.method === 'pane.read' ? { text: '~ $' }
+        : request.method === 'pane.read' ? { text: degrade && sent ? degraded : '~ $' }
         : request.method === 'pane.process_info'
-          ? { process_info: { pane_id: 'wFAKE:p9', shell_pid: 1, foreground_processes: [
+          ? { process_info: { pane_id: 'wFAKE:p9', shell_pid: 1, foreground_processes: degrade ? [] : [
             { pid: 4242, name: 'node', cmdline: `${process.execPath} /opt/pixel /p/plugin/pixel-app.cjs -- http://127.0.0.1/page` },
           ] } }
           : {}
@@ -456,10 +546,10 @@ function fakePixelBinary() {
  * Run the real TUI in a pty (it only renders interactively on a tty), press
  * keys, and return the final frame with ANSI stripped.
  */
-async function driveTui({ env, keys }) {
-  const child = spawn('script', ['-qec', 'stty cols 100 rows 46 2>/dev/null; exec node plugin/tui.js', '/dev/null'], {
+async function driveTui({ env, keys, cols = 100, rows = 46 }) {
+  const child = spawn('script', ['-qec', `stty cols ${cols} rows ${rows} 2>/dev/null; exec node plugin/tui.js`, '/dev/null'], {
     cwd: ROOT,
-    env: { ...process.env, NO_COLOR: '1', TERM: 'xterm-256color', COLUMNS: '100', LINES: '46', ...env },
+    env: { ...process.env, NO_COLOR: '1', TERM: 'xterm-256color', COLUMNS: String(cols), LINES: String(rows), ...env },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   let out = ''
@@ -482,26 +572,63 @@ const PAGE_ASK = {
   tried: ['I read both plans and either works technically.'],
 }
 
-/** Env for a TUI that has a herdr to talk to, a kitty-capable terminal, and a
- *  pixel binary — the whole happy path, with nothing real behind it. */
-async function happyEnv({ pixel = fakePixelBinary() } = {}) {
-  const herdr = await fakeHerdr()
+/**
+ * A browser opener that opens nothing and records exactly what it was handed.
+ * `o` must never start a real browser in a test.
+ */
+function browserStub() {
+  const log = join(dir(), 'browser-argv.txt')
+  const script = join(dir(), 'browser-stub.sh')
+  writeFileSync(script, `#!/bin/sh\nprintf '%s\\n' "$@" >> '${log}'\n`, { mode: 0o755 })
+  chmodSync(script, 0o755)
+  return {
+    command: script,
+    log,
+    calls: () => existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [],
+  }
+}
+
+/** The page URL, parsed: scheme, host, the daemon's own port, and this ask's
+ *  ticket intact. A regex on a fragment would pass for a truncated link. */
+function assertPageUrl(text, fixture) {
+  const parsed = new URL(text)
+  assert.equal(parsed.protocol, 'http:')
+  assert.equal(parsed.hostname, '127.0.0.1')
+  assert.equal(parsed.port, fixture.env.UNBLOCK_PORT, 'the URL keeps the daemon port')
+  assert.equal(parsed.search, '')
+  assert.equal(parsed.hash, '')
+  const parts = parsed.pathname.split('/')
+  assert.equal(parts.length, 7, `path is /u/<token>/api/asks/<ticket>/page: ${parsed.pathname}`)
+  assert.equal(parts[1], 'u')
+  assert.match(parts[2], /^[A-Za-z0-9_-]{16,}$/, 'a scoped token, not an empty or guessed one')
+  assert.deepEqual(parts.slice(3), ['api', 'asks', fixture.ticket, 'page'])
+  assert.equal(parts[5], fixture.ticket, 'the ticket is byte-identical to the fixture ask')
+}
+
+/** Env for a TUI that has a herdr to talk to and a pixel binary — the whole
+ *  happy path, with nothing real behind it. UNBLOCK_KITTY_GRAPHICS is NOT set:
+ *  the pane must be attempted without any pre-exported prerequisite. */
+async function happyEnv({ pixel = fakePixelBinary(), degrade = false, browser = browserStub() } = {}) {
+  const herdr = await fakeHerdr({ degrade })
   return {
     herdr,
+    browser,
     env: {
       HERDR_SOCKET_PATH: herdr.path,
       HERDR_PANE_ID: 'wTEST:p1',
       HERDR_ENV: '1',
       UNBLOCK_PIXEL: pixel,
-      UNBLOCK_KITTY_GRAPHICS: '1',
-      HERDR_CONFIG_DIR: dir(), // no config.toml: the override is the evidence
+      UNBLOCK_BROWSER: browser.command,
+      HERDR_CONFIG_DIR: dir(), // no config.toml: no terminal evidence either way
     },
   }
 }
 
 test('o on a page ask mints a scoped link and opens it in a split pane', async () => {
   const fixture = await bootFixtureDaemon({ ask: PAGE_ASK, ready: true, origin: { agent: 'codex', cwd: '/tmp' } })
-  const { herdr, env } = await happyEnv()
+  // No UNBLOCK_KITTY_GRAPHICS: the pane must work without any pre-exported
+  // variable. The fake herdr's verification succeeds, which is the evidence.
+  const { herdr, env, browser } = await happyEnv()
   try {
     const frame = await driveTui({ env: { ...fixture.env, ...env }, keys: [['\r', 900], ['o', 1600]] })
     assert.match(frame, /o\s+open page/, 'a page ask advertises the action in its footer')
@@ -531,6 +658,9 @@ test('o on a page ask mints a scoped link and opens it in a split pane', async (
     assert.match(shellText, /iframe sandbox="allow-forms allow-scripts"/)
 
     assert.match(frame, /opened page in pane wFAKE:p9/, `footer should say what happened:\n${frame}`)
+    // The pane is the path that works, so nothing else is started: the browser
+    // fallback is additional, and no test may make it a replacement.
+    assert.deepEqual(browser.calls(), [], 'a working pane is not second-guessed by a browser')
   } finally {
     await herdr.close()
     await fixture.close()
@@ -539,10 +669,11 @@ test('o on a page ask mints a scoped link and opens it in a split pane', async (
 
 test('o on a non-page ask does nothing at all', async () => {
   const fixture = await bootFixtureDaemon() // the wrap-test park ask: no page
-  const { herdr, env } = await happyEnv()
+  const { herdr, env, browser } = await happyEnv()
   try {
     const frame = await driveTui({ env: { ...fixture.env, ...env }, keys: [['\r', 900], ['o', 1400]] })
     assert.deepEqual(herdr.methods().filter((method) => method.startsWith('pane.')), [], 'no split, no input')
+    assert.deepEqual(browser.calls(), [], 'and no browser either')
     assert.doesNotMatch(frame, /open page/, 'no chip on an ask with no page')
     assert.doesNotMatch(frame, /\/u\/[A-Za-z0-9_-]+/, 'no link minted')
     assert.doesNotMatch(frame, /could not open|needs pixel|needs kitty/, 'and no error either')
@@ -552,9 +683,9 @@ test('o on a non-page ask does nothing at all', async () => {
   }
 })
 
-test('pixel absent: the footer is the URL plus the optional install, and nothing is attempted', async () => {
+test('pixel absent: the page opens in the browser, with the URL and the optional install', async () => {
   const fixture = await bootFixtureDaemon({ ask: PAGE_ASK, ready: true })
-  const { herdr, env } = await happyEnv()
+  const { herdr, env, browser } = await happyEnv()
   // Absent ON PURPOSE, and absent in a way no machine can contradict: UNBLOCK_PIXEL
   // points at a path that is not an executable, so resolution stops at the first tier.
   // The previous form (empty UNBLOCK_PIXEL plus a PATH without pixel) described an
@@ -573,27 +704,106 @@ test('pixel absent: the footer is the URL plus the optional install, and nothing
     assert.match(flat, /npm i --no-save @zenbu-labs\/pixel/, 'and the one-line hint says how to get the pane')
     assert.match(flat, /is not an executable/, 'and it says which override made pixel absent')
     assert.deepEqual(herdr.methods().filter((method) => method.startsWith('pane.')), [], 'no pane, so no render')
+    // No pane can exist, so the browser is the whole answer — and it really was
+    // asked to open the page, not merely told about it.
+    assert.match(flat, /opened in your browser/)
+    const opened = browser.calls()
+    assert.equal(opened.length, 1, 'exactly one browser launch')
+    assertPageUrl(opened[0], fixture)
   } finally {
     await herdr.close()
     await fixture.close()
   }
 })
 
-test('no kitty graphics: the link is printed and no pane is opened', async () => {
+/** The operator's terminal, as far as a pane can express it: GNOME Terminal
+ *  under herdr. TERM is normalised, TERM_PROGRAM says herdr, no kitty marker
+ *  survives into the pane, and no override is exported — the closest available
+ *  signal, because a herdr pane cannot see the outer emulator at all. */
+function gnomeTerminalEnv() {
+  const env = { TERM: 'xterm-256color', TERM_PROGRAM: 'herdr', HERDR_CONFIG_DIR: dir() }
+  for (const name of [
+    'UNBLOCK_KITTY_GRAPHICS', 'KITTY_WINDOW_ID', 'KITTY_GRAPHICS_ENABLED',
+    'WEZTERM_PANE', 'GHOSTTY_RESOURCES_DIR', 'SIXEL',
+  ]) env[name] = ''
+  return env
+}
+
+test('no kitty graphics anywhere: the pane is attempted, detected as not loaded, and the page opens in the browser', async () => {
   const fixture = await bootFixtureDaemon({ ask: PAGE_ASK, ready: true })
-  const { herdr, env } = await happyEnv()
-  // pixel IS installed here; the terminal is what cannot do it. Nothing in the
-  // environment is evidence of kitty graphics, and herdr's switch is unset, so
-  // the honest answer is "cannot tell" — which is treated as unsupported.
-  env.UNBLOCK_KITTY_GRAPHICS = ''
-  env.HERDR_CONFIG_DIR = dir()
+  // pixel IS installed. The terminal is what cannot render the page, and it says
+  // so itself: it starts, picks the ANSI cell renderer, and prints
+  // 'degraded renderer "cells"'. That is the failure detected, not predicted.
+  const { herdr, env, browser } = await happyEnv({ degrade: true })
+  Object.assign(env, gnomeTerminalEnv())
   try {
-    const frame = await driveTui({ env: { ...fixture.env, ...env }, keys: [['\r', 900], ['o', 1600]] })
-    // The footer wraps, so match it with whitespace flattened.
+    const frame = await driveTui({ env: { ...fixture.env, ...env }, keys: [['\r', 900], ['o', 2600]] })
     const flat = frame.replace(/\s+/g, ' ')
-    assert.match(flat, new RegExp(`/u/[A-Za-z0-9_-]+/api/asks/${fixture.ticket}/page`))
-    assert.match(flat, /needs kitty graphics: cannot tell/)
-    assert.deepEqual(herdr.methods().filter((method) => method.startsWith('pane.')), [], 'no render attempted')
+
+    // 1. The pane was attempted. "cannot tell" now means try it and check.
+    assert.ok(herdr.methods().includes('pane.split'), 'the pane is attempted without any pre-exported marker')
+    assert.ok(herdr.methods().includes('pane.send_input'), 'and pixel is actually started in it')
+
+    // 2. The launcher detected that it never loaded, and closed the half-block
+    //    render instead of leaving it beside the queue.
+    assert.ok(herdr.methods().includes('pane.close'), 'the degraded pane is closed')
+
+    // 3. The page was really opened in the browser, at a well-formed URL.
+    const opened = browser.calls()
+    assert.equal(opened.length, 1, `exactly one browser launch:\n${flat}`)
+    assertPageUrl(opened[0], fixture)
+    assert.match(flat, /opened in your browser/)
+
+    // 4. The in-pane route is named, so the operator knows what to switch to.
+    assert.match(flat, /no kitty graphics detected — for the in-pane view use Kitty, Ghostty or WezTerm/)
+
+    // 5. The plain URL is still there as the last resort.
+    assert.equal(flat.includes(opened[0]), true, 'the URL is in the footer as well as in the browser')
+  } finally {
+    await herdr.close()
+    await fixture.close()
+  }
+})
+
+test('a 60-column pane: the fallback still fires and the URL is still recoverable', async () => {
+  // Measured on the operator's terminal: at 60 cols the old footer wrapped the
+  // URL away and a copy of it came out wrong. The fallback must not depend on
+  // the footer being readable, and the URL must still be recoverable from the
+  // frame by stripping the wrapping whitespace.
+  const fixture = await bootFixtureDaemon({ ask: PAGE_ASK, ready: true })
+  const { herdr, env, browser } = await happyEnv({ degrade: true })
+  Object.assign(env, gnomeTerminalEnv())
+  try {
+    const frame = await driveTui({ env: { ...fixture.env, ...env }, keys: [['\r', 900], ['o', 2600]], cols: 60 })
+    const opened = browser.calls()
+    assert.equal(opened.length, 1, `the fallback fires at 60 columns too:\n${frame}`)
+    assertPageUrl(opened[0], fixture)
+
+    // Recoverable from the frame itself: every wrap is whitespace, so removing
+    // it must give back the exact URL the browser was handed.
+    const packed = frame.replace(/\s+/g, '')
+    assert.equal(packed.includes(opened[0]), true, `the URL must survive a 60-column frame:\n${frame}`)
+  } finally {
+    await herdr.close()
+    await fixture.close()
+  }
+})
+
+test('a browser that cannot start: the URL is the last resort and says to copy it', async () => {
+  const fixture = await bootFixtureDaemon({ ask: PAGE_ASK, ready: true })
+  const { herdr, env } = await happyEnv({ degrade: true })
+  Object.assign(env, gnomeTerminalEnv())
+  env.UNBLOCK_BROWSER = join(dir(), 'no-such-browser')
+  try {
+    const frame = await driveTui({ env: { ...fixture.env, ...env }, keys: [['\r', 900], ['o', 2600]] })
+    const packed = frame.replace(/\s+/g, '')
+    assert.match(packed, /couldnotopenabrowser:/)
+    assert.match(packed, /copythelink/)
+    assert.match(packed, /isnotanexecutable/)
+    const escaped = fixture.ticket.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const hit = new RegExp(`http://127\\.0\\.0\\.1:${fixture.env.UNBLOCK_PORT}/u/[A-Za-z0-9_-]+/api/asks/${escaped}/page`).exec(packed)
+    assert.ok(hit, `the URL stays in the footer:\n${frame}`)
+    assertPageUrl(hit[0], fixture)
   } finally {
     await herdr.close()
     await fixture.close()

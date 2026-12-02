@@ -2,7 +2,7 @@
 import readline from 'node:readline'
 import { api, hasSession, login } from './paths.js'
 import { activeProfile } from './herdr.js'
-import { PIXEL_APP, kittyGraphics, openPagePane, pixelHint, resolvePixel } from './open-page.js'
+import { PIXEL_APP, kittyGraphics, openInBrowser, openPagePane, pixelHint, resolvePixel } from './open-page.js'
 import { applyKey, initialValues, missingFor, redactValue, sortAsks } from './queue-model.js'
 import { DISMISS_NOTE, levelOf } from '../src/queue-model.js'
 import { APPROVAL_PURPOSES } from '../src/schema.js'
@@ -600,13 +600,24 @@ async function mintLink() {
 }
 
 /**
- * Open a page ask in a pixel pane beside the queue.
+ * Open a page ask: in a pixel pane beside the queue, or — when the pane cannot
+ * load — in the operator's browser, with the plain URL kept as the last resort.
  *
- * Three gates, and every one of them ends by printing the link: pixel is
- * optional (a 282 MB patched Electron, never installed by the product), kitty
- * graphics is not universal (pixel's fallback is a half-block ANSI render of an
- * HTML page, which this feature must never emit), and herdr may not answer.
- * A person at a keyboard always gets something to act on.
+ * The pane is ATTEMPTED whenever pixel is present. It is deliberately not gated
+ * on UNBLOCK_KITTY_GRAPHICS or on any environment evidence: a herdr pane cannot
+ * see the outer terminal (herdr 0.9.5 passes no terminal identity into panes and
+ * exposes no capability call), so "cannot tell" has to mean *try it and check*,
+ * not *refuse*. A pre-exported variable as a prerequisite was a dead end on the
+ * one terminal this host has (GNOME Terminal, which will never implement the
+ * kitty graphics protocol the page pane renders with).
+ *
+ * The check is the launcher's own verdict — `verifyPaneRunning` — which is
+ * positive evidence: pixel is the pane's foreground process, or it reported
+ * itself in, or it crashed, or it degraded to its ANSI cell renderer. A pane
+ * that never loaded is closed by the launcher, and this opens the page in the
+ * browser instead and names the terminals that can give the in-pane view.
+ * `kittyGraphics()` survives as an EXPLANATION of that failure (and
+ * `UNBLOCK_KITTY_GRAPHICS` as an optional override), never as a gate.
  */
 async function openPage() {
   const ask = selectedAsk()
@@ -622,37 +633,67 @@ async function openPage() {
   } catch (error) { writeError(error); return }
   const pageUrl = `${link.url}/api/asks/${encodeURIComponent(ask.ticket)}/page`
   const pixel = resolvePixel()
-  if (!pixel.path) {
-    setFooter(`${pageUrl}  ·  ${pixel.reason} — ${pixelHint()}`)
-    return render()
-  }
-  const graphics = kittyGraphics()
-  if (!graphics.supported) {
-    setFooter(`${pageUrl}  ·  page pane needs kitty graphics: ${graphics.reason}`)
-    return render()
-  }
+  // pixel is optional (a 282 MB patched Electron, never installed by the
+  // product), so its absence is not a failure of the terminal — it is a reason
+  // the pane cannot exist at all, and the browser is the whole answer.
+  if (!pixel.path) return offerBrowser(pageUrl, `${pixel.reason} — ${pixelHint()}`)
+
   busy = true
   setFooter('opening page…')
   render()
+  let opened
   try {
-    const opened = await openPagePane({
+    opened = await openPagePane({
       url: pageUrl,
       pixel: pixel.path,
       app: PIXEL_APP,
       cwd: ask.origin?.cwd || process.cwd(),
     })
-    setFooter(
-      opened.ok
-        ? `opened page in pane ${opened.paneId} · ${pageUrl}`
-        : `${pageUrl}  ·  could not open a pane: ${opened.error}`,
-      opened.ok ? 'ok' : 'error',
-    )
   } catch (error) {
-    setFooter(`${pageUrl}  ·  could not open a pane: ${error.message}`, 'error')
+    opened = { ok: false, error: error?.message || String(error) }
   } finally {
     busy = false
-    render()
   }
+  if (opened.ok) {
+    setFooter(`opened page in pane ${opened.paneId} · ${pageUrl}`, 'ok')
+    return render()
+  }
+  // The pane never loaded. Say why, open the page in the browser, and name the
+  // way to get the in-pane view: never a dead end.
+  const graphics = kittyGraphics()
+  // pixel's own degraded-renderer line is what "the terminal has no kitty
+  // graphics" looks like from inside, so the guidance sentence already says it
+  // and the reason is not repeated — the footer stays short enough to read.
+  const degraded = /degraded renderer/i.test(String(opened.error))
+  return offerBrowser(
+    pageUrl,
+    graphics.supported
+      ? `the pane did not load: ${opened.error}`
+      : degraded
+        ? 'no kitty graphics detected — for the in-pane view use Kitty, Ghostty or WezTerm'
+        : `no kitty graphics detected — for the in-pane view use Kitty, Ghostty or WezTerm (pane: ${opened.error})`,
+  )
+}
+
+/**
+ * Open the same ticket-scoped URL in the operator's browser, and say what
+ * happened.
+ *
+ * Used at exactly the two places the pane cannot serve — pixel absent, and a
+ * pane that never loaded — so `o` always does something. The URL stays in the
+ * footer either way, as the last resort for a machine with no browser opener.
+ * `openInBrowser` never throws and never waits: the browser is launched
+ * detached, so a slow one cannot stall the TUI.
+ */
+function offerBrowser(pageUrl, why) {
+  const opened = openInBrowser(pageUrl)
+  setFooter(
+    opened.ok
+      ? `opened in your browser · ${pageUrl}  ·  ${why}`
+      : `${pageUrl}  ·  could not open a browser: ${opened.error} — copy the link  ·  ${why}`,
+    opened.ok ? 'ok' : 'error',
+  )
+  render()
 }
 
 function finishEditingSoon() {

@@ -78,23 +78,65 @@ Node minor. The real app stays ESM.
 geometry it chose and every page change to that file — that is how the renderer claim
 (`renderer: "kitty"`) is checked rather than assumed.
 
-Most sessions run **without** pixel. `o` then prints:
+Most sessions run **without** pixel. `o` then opens the page in the operator's
+browser and says so:
 
 ```
-http://127.0.0.1:<port>/u/<token>/api/asks/<ticket>/page  ·  pixel is not installed
-— optional: npm i --no-save @zenbu-labs/pixel inside <plugin root>
+opened in your browser · http://127.0.0.1:<port>/u/<token>/api/asks/<ticket>/page
+· pixel is not installed — optional: npm i --no-save @zenbu-labs/pixel inside <plugin root>
 ```
 
-Copy the link into any browser and the ask is answerable there. Nothing is rendered in
-the terminal, and no pane is split.
+Nothing is rendered in the terminal, and no pane is split.
 
-## Kitty graphics is the gate, and "cannot tell" means no
+## The pane is attempted; a pane that never loaded becomes a browser open
 
 pixel's only renderer that shows a page is the kitty graphics protocol (measured:
 `renderer: "kitty"`, truecolour, precise pointer). On a terminal without it, pixel
 degrades to `cells` — ANSI half-blocks. **A half-block ANSI render of an HTML page is
-not a page**, and this feature must never emit one. So without evidence of kitty
-graphics, `o` prints the link and stops.
+not a page**, and this feature must never emit one.
+
+Predicting that before trying was a dead end. Inside a herdr pane the outer terminal
+cannot be identified (§ below), so the prediction was always "cannot tell" — and on
+GNOME Terminal, the only emulator on this host and one that will never implement the
+protocol, "cannot tell" was permanent. Pressing `o` printed a URL and opened nothing
+(measured 2026-11-30, ask `ub_vpc46q`).
+
+So `o` **attempts the pane** whenever pixel is present, and *detects* the failure
+instead of predicting it:
+
+- the launcher already verifies the pane after starting pixel (`verifyPaneRunning`):
+  pixel as the pane's foreground process, or pixel's own report line, or positive
+  evidence of failure — a crash banner, an `ERR_*`, or pixel's own
+  `degraded renderer "cells" — this terminal cannot show a page`;
+- a pane that failed verification is **closed**, so a half-block render is never left
+  beside the queue;
+- the page is then opened in the operator's browser (next section), and the footer says
+  both things: `opened in your browser · <url>` and
+  `no kitty graphics detected — for the in-pane view use Kitty, Ghostty or WezTerm`,
+  with the plain URL kept as the last resort.
+
+`kittyGraphics()` survives as an *explanation* of that failure, and
+`$UNBLOCK_KITTY_GRAPHICS` as an optional override — never a prerequisite. There is no
+test that requires the override for the feature to work, and no environment variable
+anyone must export before `o` does something.
+
+## The browser fallback
+
+`openInBrowser(url, { env, spawnFn })` in `plugin/open-page.js` returns
+`{ ok, via, error }` and never throws. Resolution order, most explicit first:
+
+| # | Opener | Notes |
+|---|---|---|
+| 1 | `$UNBLOCK_BROWSER` | a command word; arguments are allowed and go before the URL (the test seam) |
+| 2 | `xdg-open` | the Linux desktop opener |
+| 3 | `open` | macOS |
+| 4 | `gio open` | the GLib/GNOME fallback where `xdg-open` is absent |
+
+The opener is spawned **detached** with `stdio: 'ignore'` and unref'd, and nothing
+waits for it: a browser that takes seconds to paint must not stall the TUI, and a
+browser that will never appear must not throw into it. On Linux with neither `DISPLAY`
+nor `WAYLAND_DISPLAY` nothing is spawned at all — there is no session to open into, and
+the reason becomes the footer's answer instead of a command that is certain to fail.
 
 ### herdr's switch: `terminal.kitty_graphics`
 
@@ -124,35 +166,41 @@ kitty_graphics = true
 parser: it tracks `[table]` headers and `key = bool` pairs, so a key under the wrong header
 cannot be mistaken for the switch.
 
-### Why the key alone does not enable the pane
+### What the key means now
 
 `kitty_graphics = false` is a hard **no** (herdr will not forward images, whatever the
-terminal can do). `true` or unset is only *permission*: it says nothing about the outer
-terminal, and enabling pixel on a terminal that cannot render it is exactly how you get
-half-blocks. So the gate wants **capability evidence**:
+terminal can do), so it is reported as the reason a pane failed. `true` or unset is only
+*permission*: it says nothing about the outer terminal. The evidence `kittyGraphics()`
+reads, in order:
 
 1. `$UNBLOCK_KITTY_GRAPHICS=1` — an explicit statement from the operator (also `0` to force off);
 2. otherwise a marker from a terminal that implements the protocol: `TERM` containing `kitty`
    (`xterm-kitty`), `KITTY_WINDOW_ID`, `KITTY_GRAPHICS_ENABLED=1`, `WEZTERM_PANE`,
    `GHOSTTY_RESOURCES_DIR`;
-3. otherwise **cannot tell → unsupported**, with the reason printed.
+3. otherwise **"cannot tell"**, which is the normal answer and no longer refuses anything:
+   the pane is attempted, and the verdict only explains a failed attempt.
 
-That last rule matters inside herdr. herdr 0.9.5 exposes **no** terminal-capability call
-(`herdr api schema`: 103 methods, none of them capability — `pane.list` has no graphics
-field) and does **not** pass the outer terminal's identity into panes: measured in a herdr
-pane on this machine, `TERM=xterm-256color`, `TERM_PROGRAM=herdr`, `COLORTERM=truecolor`,
-and no `KITTY_*`/`GHOSTTY_*`/`WEZTERM_*` variable at all. From inside a pane, the capability
-is genuinely unknowable, so unblock refuses to guess.
+That last rule is why the attempt matters. herdr 0.9.5 exposes **no** terminal-capability
+query: `herdr api schema --json` (re-checked 2026-11-30) has one capability schema,
+`ServerCapabilities`, and its seven fields are all daemon concerns
+(`detached_server_daemon`, `endpoint_protocol_generation`, `health_check`,
+`live_handoff`, `reporter_pid_session`, `ssh_agent_registration`,
+`surface_interest`) — nothing about the terminal in front of the pane, and `pane.list`
+has no graphics field. Nor does herdr pass the outer terminal's identity into panes:
+measured in a herdr pane on this machine, `TERM=xterm-256color`, `TERM_PROGRAM=herdr`,
+`COLORTERM=truecolor`, and no `KITTY_*`/`GHOSTTY_*`/`WEZTERM_*` variable at all. From
+inside a pane the capability is genuinely unknowable, so nothing here guesses — it tries
+and checks.
 
-**To turn the pane on where you know it is safe** (a Ghostty/kitty/WezTerm terminal behind
-herdr):
+**The override is optional.** Exporting it is still supported and still wins:
 
 ```bash
-export UNBLOCK_KITTY_GRAPHICS=1      # in the environment the unblock TUI starts in
+export UNBLOCK_KITTY_GRAPHICS=1      # assert "this terminal can", without evidence
+export UNBLOCK_KITTY_GRAPHICS=0      # assert "this terminal cannot"
 ```
 
-Then `o` splits the pane instead of printing the link. Leave it unset and you get the link,
-which is a complete answer to a page ask — just not a picture of it.
+It is never required: `o` attempts the pane with the variable unset, which is how it
+behaves on every default install.
 
 ## How the pane is split (no guessed method names)
 
@@ -176,9 +224,10 @@ The command is the spike's, unchanged, shell-quoted (the entry is the CJS shim):
 <node> <pixel> <plugin/pixel-app.cjs> -- <page-url>
 ```
 
-Failure handling: a failed split prints the URL in the footer. A split that succeeds but
-whose `pane.send_input` fails **closes the new pane** (`pane.close`) before printing the
-URL — an empty shell pane beside the queue is worse than no pane. Nothing fails silently.
+Failure handling: a failed split, or a `pane.send_input` that fails, **closes the new
+pane** (`pane.close`) — an empty shell pane beside the queue is worse than no pane — and
+the failure goes to the browser fallback with the explanation in the footer. Nothing fails
+silently.
 
 Sending the command is not the same as rendering the page, so after the send the launcher
 probes, boundedly (7 × 200 ms), for evidence that pixel is the pane's foreground process
@@ -200,13 +249,15 @@ exercised end to end is a **mouse click inside a herdr pane**: the spike verifie
 in-pane (`herdr pane send-text` / `send-keys`) and the click only at the X level in ghostty.
 That gap remains open. It cannot be closed on this machine in this build: pixel is not
 installed (its 282 MB spike install is gone), and from inside a herdr pane the outer
-terminal cannot even be identified (§ above), so the gate resolves to "cannot tell" and
-prints the link instead of opening a pane. Treat "click in a herdr pane" as unverified
-until someone with pixel installed and `UNBLOCK_KITTY_GRAPHICS=1` tries it.
+terminal cannot even be identified (§ above). What *is* exercised here is the failure
+path: a pane whose pixel degrades to cells is detected from pixel's own line, closed, and
+turned into a browser open with the guidance. Treat "click in a herdr pane" as unverified
+until someone with pixel installed and a kitty-capable terminal tries it.
 
-If a pane does open on a terminal that turns out not to do kitty graphics, the app prints
-`degraded renderer "<name>" — this terminal cannot show a page` to its own stderr, which
-is visible in the pane. The gate is meant to make that unreachable.
+A terminal that turns out not to do kitty graphics gets exactly that treatment: the app
+prints `degraded renderer "<name>" — this terminal cannot show a page`, the launcher
+treats the line as a failed open, closes the pane, and the page opens in the browser. The
+half-block render is never left beside the queue.
 
 ## Tests
 
@@ -214,13 +265,29 @@ is visible in the pane. The gate is meant to make that unreachable.
 
 - `o` on a page ask mints a ticket-scoped link and requests `pane.split` + `pane.send_input`
   with the exact URL (herdr replaced by a real unix socket that speaks its JSON-RPC shape);
-- `o` on a non-page ask does nothing — no mint, no split, no footer;
-- pixel absent → footer is the URL plus the optional-install hint, and no pane is requested;
-- no kitty graphics → link printed, no pane requested;
+- `o` on a non-page ask does nothing — no mint, no split, no footer, no browser;
+- pixel absent → the page opens in the browser, with the URL and the optional-install hint,
+  and no pane is requested;
+- `TERM=xterm-256color`, no kitty markers, no override → the pane **is attempted**, the
+  launcher detects that it never loaded (pixel's degraded-renderer line), closes it, opens
+  the page in the browser, and the footer names Kitty/Ghostty/WezTerm;
+- a 60-column pane → the fallback still fires and the URL is still recoverable from the
+  frame once the wrapping whitespace is stripped;
+- a browser that cannot start → the URL plus `could not open a browser: <reason> — copy the
+  link`, so the footer is still an answer;
 - `package.json` declares no runtime dependency **and its bytes are unchanged** (sha256 pin);
 - plus unit tests for the resolution order, the shell quoting, the module-entry derivation,
-  the `[terminal] kitty_graphics` scanner, and the failure paths (split refused, no pane id,
-  command refused → pane closed).
+  the `[terminal] kitty_graphics` scanner, the browser-opener order (override, `xdg-open`,
+  `open`, `gio open`, no-display, missing binary, spawn failure), and the pane failure paths
+  (split refused, no pane id, command refused → pane closed).
 
-The last four tests drive the real TUI in a pty against a throwaway daemon, so the key
-handling, the link mint and the footer text are the shipped ones.
+The pty tests drive the real TUI in a pty against a throwaway daemon, so the key handling,
+the link mint and the footer text are the shipped ones. They never start a real browser:
+`UNBLOCK_BROWSER` points at a stub script that records its argv.
+
+**What the pty cannot see.** A pane cannot observe the outer terminal, so
+`TERM=xterm-256color` plus the absence of every kitty marker is the closest available
+signal for GNOME Terminal, not the terminal itself. The reproduction is exact in the parts
+that matter — the decision to attempt, the degraded renderer's own line, the close, the
+browser open and the guidance — and approximated in the input (the marker set rather than
+the emulator).

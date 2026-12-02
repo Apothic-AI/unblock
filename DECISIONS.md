@@ -288,3 +288,57 @@ append an entry after landing a change. A few lines per entry, not an essay.
 - **Why this approach:** the chdir target is the state dir rather than `/` so a relative path that somehow escaped the audit lands in a directory this daemon created and owns. Rejected: chdir inside `startDaemon` (an in-process test daemon must not move its runner's cwd), and chdir at process start (the paths are resolved lazily by `stateDir()`, `applyConfig()` and `Store()`, so it would have to be re-resolved afterwards anyway). For the leak, the durable guard is the state-dir watch, because it survives a SIGKILLed test process, which no parent-side reaper can; the reaper is kept for the two bypasses that are demonstrable (a reaper reachable only from the test body, and the detached daemon `plugin/paths.js` starts when the port stops answering, which no test body holds a handle on). Rejected: an idle-exit default (it already exists and is opt-in, and production must stay resident), and killing by command-line pattern (it matches every pi/node process on the host).
 - **Tested:** `test/daemon-cwd-and-hygiene.test.js` 5/5 — the daemon's `/proc/<pid>/cwd` is its state dir and not inside the checkout, it still serves after the move, it exits 0 with `state dir … is gone` and releases the port when the dir is removed, and a runner that exits, a runner that is SIGTERMed, and a CLI-detached second daemon are all gone after the helper's reaper runs. Suite: 575 tests / 568 pass before, 580 / 573 after (the 4 remaining failures are the `dompurify`/`web/node_modules` ones recorded above, unchanged). `test/daemon-idle-exit.test.js` 3/3 on the shared helper. The 930 stale `unblock-frame-*` dirs the fixture had accumulated were removed, and a 17-test TUI run now leaves the count unchanged.
 - **If reverted:** a daemon pins whatever directory it was launched from again (a worktree that cannot be deleted), and a test instance whose runner is killed keeps serving a scratch dir that no longer exists.
+
+### 2026-12-02 — `o` attempts the page pane, and a pane that never loaded opens the page in the browser
+
+- **Problem:** on a page ask, pressing `o` in `TERM=xterm-256color` printed the page URL
+  and `page pane needs kitty graphics: cannot tell — no kitty-graphics marker`, and opened
+  nothing (operator, ask `ub_vpc46q`). The operator's terminal is GNOME Terminal, the only
+  emulator on this host, and it will never implement the kitty graphics protocol the page
+  pane renders with. So the message was truthful and the outcome was permanent: `o` was a
+  dead end, and the printed URL was not even copyable because a narrow footer (measured at
+  60 cols) wraps it out of the frame.
+- **Change:** (1) `plugin/open-page.js` gains `openInBrowser(url, { env, spawnFn })` →
+  `{ ok, via, error }`, resolving `$UNBLOCK_BROWSER` (a command word, arguments allowed),
+  then `xdg-open`, then `open`, then `gio open`; spawned detached with `stdio: 'ignore'`,
+  unref'd, never awaited, with an `error` handler so an async ENOENT cannot take the TUI
+  down. On Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY` it spawns nothing and
+  returns that reason. (2) `plugin/tui.js` `openPage()` no longer gates on
+  `kittyGraphics()`: it **attempts the pane** whenever pixel resolves. On `ok: true` the
+  footer is unchanged (`opened page in pane <id> · <url>`). On a failed verdict, or when
+  pixel is absent, it opens the page in the browser and says both things —
+  `opened in your browser · <url> · no kitty graphics detected — for the in-pane view use
+  Kitty, Ghostty or WezTerm` — or, when the browser cannot start,
+  `<url> · could not open a browser: <reason> — copy the link`. (3) `degraded renderer` is
+  now a failure marker in `verifyPaneRunning`, so a pane showing pixel's ANSI cell render
+  is detected, closed and converted rather than left beside the queue looking open.
+  `kittyGraphics()` survives as an explanation of a failure and
+  `$UNBLOCK_KITTY_GRAPHICS` as an optional override; neither is a prerequisite.
+- **Why this approach:** the honest signal already existed — the launcher verifies the
+  pane after starting pixel, and pixel itself prints the degraded-renderer line when it
+  cannot draw — so detection after the attempt beats a prediction that could only ever say
+  "cannot tell" from inside a herdr pane (herdr 0.9.5 passes no terminal identity and its
+  `api schema` has no capability method, re-checked 2026-11-30). Rejected: better error
+  text only — that is exactly the dead end the operator reported; writing pixel's ANSI
+  half-block renderer as the fallback — the docs say this feature must never emit one;
+  keeping a pre-exported env var as the prerequisite — it makes the feature unreachable on
+  the only terminal this host has.
+- **Tested:** `node --test test/tui-open-page.test.js` 20/20 (was 17/17; three pty cases
+  added, one replaced). New pty cases: `no kitty graphics anywhere: the pane is attempted,
+  detected as not loaded, and the page opens in the browser` (pane.split + send_input
+  happened, pane.close happened, exactly one browser launch whose argv is the page URL
+  parsed for scheme/host/daemon port/`/u/<token>/api/asks/<ticket>/page` with the ticket
+  byte-identical, footer `opened in your browser` and the Kitty/Ghostty/WezTerm guidance);
+  `a 60-column pane: the fallback still fires and the URL is still recoverable` (measured
+  frame: the URL splits across rows as `…/u/WxYN…/a` + `pi/asks/ub_bck696/page`, and
+  whitespace-stripping recovers it exactly); `a browser that cannot start: the URL is the
+  last resort and says to copy it`. The pixel-absent case now also asserts the browser was
+  asked to open the page, and the pane case asserts no browser was started. Unit tests cover
+  the opener order, no-display, missing override, async `error` absorption and a throwing
+  spawn. The happy-path pty case no longer sets `UNBLOCK_KITTY_GRAPHICS`: no test requires
+  the override. Full suite 580 tests / 573 pass / 4 fail / 3 skipped before, 583 / 576 / 4 /
+  3 after — the same four `dompurify`/`web/node_modules` failures the tree already records.
+- **If reverted:** `o` on a page ask is a dead end again on any terminal without kitty
+  graphics, which includes every pane on this host, and the only thing it offers is a URL
+  that a narrow footer wraps.
+
