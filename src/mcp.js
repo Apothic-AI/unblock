@@ -151,7 +151,6 @@ const askProperties = {
   // A page ask carries an agent-authored HTML page INSTEAD of fields: the page is the
   // question. Set kind 'page' and the tool creates a page DIRECTORY the agent then edits; the human answers on
   // that page and the submission comes back as the answer, with no polling on your side.
-  kind: { type: 'string', enum: ['file', 'park', 'page'], description: "Usually left unset (the tool you called sets it). 'page' files an agent-authored web page as the ask: the tool creates a per-ticket directory with a starter index.html, returns its path, and the ask stays in draft until unblock_update ready: true." },
   // The project this ask files under — the queue page groups and filters by
   // it. One short name per workstream, reused across asks. Defaults to
   // $UNBLOCK_PROJECT when unset.
@@ -174,41 +173,6 @@ const askProperties = {
   plan: { type: 'object', properties: { site: { type: 'string' }, start_url: { type: 'string' }, steps: { type: 'array', items: { type: 'string' } }, changes: { type: 'string' }, untouched: { type: 'string' } }, required: ['site', 'start_url', 'steps', 'changes', 'untouched'] },
   spend: { type: 'object', properties: { item: { type: 'string' }, vendor: { type: 'string' }, vendor_url: { type: 'string' }, amount_cents: { type: 'integer' }, currency: { type: 'string' }, cap_cents: { type: 'integer' }, why: { type: 'string' } }, required: ['item', 'vendor', 'vendor_url', 'amount_cents', 'currency', 'cap_cents', 'why'] },
   message: { type: 'object', properties: { to: { type: 'string' }, via: { type: 'string', enum: ['email', 'slack', 'linkedin', 'sms', 'other'] }, subject: { type: 'string' }, text: { type: 'string' } }, required: ['to', 'via', 'text'] },
-  fields: {
-    type: 'array',
-    minItems: 1,
-    maxItems: 12,
-    items: {
-      type: 'object',
-      properties: {
-        name: { type: 'string' },
-        type: { type: 'string', enum: ['text', 'secret', 'choice', 'confirm', 'paste'] },
-        label: { type: 'string' },
-        required: { type: 'boolean' },
-        step: { type: 'integer', minimum: 1 },
-        // Required on every field when purpose is "decision"; rejected on a
-        // blocker. `why` is the reason in one line, not a restatement.
-        recommend: {
-          type: 'object',
-          properties: { value: {}, why: { type: 'string', maxLength: 200 } },
-          required: ['value', 'why'],
-        },
-        // Renders empty and is excluded from accept-all, so the human has to
-        // engage with it. At most 3 per ask.
-        must_decide: { type: 'boolean' },
-        help: { type: 'string' },
-        url: { type: 'string' },
-        choices: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'object', properties: { value: { type: 'string' }, label: { type: 'string' }, description: { type: 'string', maxLength: 200 } }, required: ['value'] }] } },
-        multi: { type: 'boolean' },
-        command: { type: 'string' },
-        multiline: { type: 'boolean' },
-        placeholder: { type: 'string' },
-        store: { type: 'string' },
-        env_name: { type: 'string' },
-      },
-      required: ['name', 'type'],
-    },
-  },
   steps: { type: 'array', items: { type: 'string' }, maxItems: 12 },
   links: {
     type: 'array',
@@ -255,7 +219,7 @@ const TOOLS = [
   {
     name: 'unblock_update',
     description:
-      'Revise an OPEN ask in place: add follow-up questions, drop ones their answers made pointless, or restate why. The ticket, the page they have open and every draft on a field you do not touch all survive. Cancelling and refiling loses all three.',
+      'Revise an OPEN ask in place: restate why, reword steps or links, or revise the metadata. Fields cannot be edited through an update: the page is the form. The ticket, the page they have open and every draft on a field you do not touch all survive. Cancelling and refiling loses all three.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -277,9 +241,6 @@ const TOOLS = [
         // The draft -> ready transition for a page ask: until it is set the ask is not in
         // the operator's queue and cannot be answered, because the page is still being written.
         ready: { type: 'boolean', description: 'For a page ask: mark the page finished so it enters the human queue. Idempotent; ignored for other kinds.' },
-        add_fields: askProperties.fields,
-        remove_fields: { type: 'array', items: { type: 'string' }, maxItems: 12 },
-        replace_fields: askProperties.fields,
       },
       required: ['ticket'],
     },
@@ -397,13 +358,18 @@ function draftText(ask) {
   return lines.join('\n')
 }
 
-async function createAsk(kind, args, identity) {
+async function createAsk(args, identity) {
   const project = identity.UNBLOCK_PROJECT || undefined
-  // An explicit `kind` in the arguments wins, so a page ask can be filed with either tool.
-  const { kind: requestedKind, ...rest } = args
+  // kind and fields left the tool surface: every ask an agent files is a page,
+  // and the page is the question. An old client that still sends either is
+  // REFUSED with the reason rather than silently ignored, so it cannot believe
+  // it filed a field ask.
+  if (args.kind !== undefined || args.fields !== undefined) {
+    throw new Error('kind and fields are no longer part of filing: every ask you file is a page. Remove them and call again; the tool returns a page directory to edit, and unblock_update ready: true puts it in the queue.')
+  }
   return daemonFetch('/asks', {
     method: 'POST',
-    body: JSON.stringify({ ask: { project, ...rest, kind: requestedKind || kind }, origin: origin(identity) }),
+    body: JSON.stringify({ ask: { project, ...args, kind: 'page' }, origin: origin(identity) }),
   })
 }
 
@@ -431,7 +397,16 @@ export class McpConnection {
     if (name === 'unblock_file') {
       let ask
       try {
-        ask = await createAsk('file', args, identity)
+        ask = await createAsk(args, identity)
+        // Park BLOCKS, so it cannot leave the page it just filed in draft:
+        // nobody can author or answer it while this call waits, and the wait
+        // would run to the 24h deadline. The starter page is the question.
+        if (ask.status === 'draft') {
+          const published = await daemonFetch('/asks/' + encodeURIComponent(ask.ticket) + '/update', {
+            method: 'POST', body: JSON.stringify({ ready: true }),
+          })
+          ask = published.ask ?? published
+        }
       } catch (error) {
         if (error.status === 409 && error.data?.ticket) {
           const link = await answerLink(error.data.ticket)
@@ -560,7 +535,7 @@ export class McpConnection {
     if (name === 'unblock_park') {
       let ask
       try {
-        ask = await createAsk('park', args, identity)
+        ask = await createAsk(args, identity)
       } catch (error) {
         if (error.status === 409 && error.data?.ticket) {
           const link = await answerLink(error.data.ticket)

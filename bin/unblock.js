@@ -382,13 +382,12 @@ function cliOrigin() {
 }
 function cliAskPayload(body, kind, lane) {
   const payload = body && typeof body === 'object' && 'ask' in body ? body : { ask: body, origin: cliOrigin() }
-  // The subcommand names the verb, but a body that states its kind is more
-  // specific: `unblock file page.json` with "kind":"page" must file a page ask.
-  // Overwriting it with "file" made the daemon apply the non-page rule and
-  // report a missing-fields error for an ask that must carry no fields
-  // (swarm-qzc). A body without `kind` still gets the subcommand's.
-  const stated = payload.ask && typeof payload.ask === 'object' ? payload.ask.kind : undefined
-  payload.ask = { ...payload.ask, kind: stated ?? kind }
+  // The CLI does not invent a kind. The subcommand names the WAIT behaviour;
+  // what shape a new ask takes is the daemon message contract, not an inference
+  // from the verb name. A body that states a kind still states it; a body that
+  // does not is left for the daemon to decide.
+  void kind
+  payload.ask = { ...payload.ask }
   payload.origin = { ...laneIdentity(), ...cliOrigin(), ...payload.origin }
   if (filerPid() === undefined) delete payload.origin.pid
   if (lane) payload.origin = { ...payload.origin, lane_name: lane }
@@ -466,7 +465,11 @@ async function park(args) {
   const { rest, opts } = flags(args, { '--origin': true })
   if (rest.length > 1) fail('usage: unblock park [path|-] [--origin lane]')
   const body = await readBody(rest[0])
-  const ask = await request('/api/asks', cliAskPayload(body, 'park', opts['--origin']))
+  const filed = await request('/api/asks', cliAskPayload(body, 'park', opts['--origin']))
+  // Park BLOCKS: a draft page would never be answerable while this call waits.
+  const ask = filed.status === 'draft'
+    ? ((await request('/api/asks/' + encodeURIComponent(filed.ticket) + '/update', { ready: true })).ask ?? filed)
+    : filed
   const link = stable(await request('/api/health'), ask.ticket)
   if (link) console.error(`waiting for ${ask.ticket}: ${link}`)
   const deadline = ask.expires_at || Date.now() + 24 * 60 * 60 * 1000

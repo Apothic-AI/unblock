@@ -692,8 +692,7 @@ function validateAskFirst(raw) {
 export function validateUpdate(ask, patch) {
   if (!isPlainObject(patch)) throw new ValidationError('update must be an object')
   if (patch.purpose !== undefined) throw new ValidationError('purpose cannot change', 'purpose')
-  if (APPROVAL_PURPOSES.includes(ask.purpose) && ['add_fields', 'remove_fields', 'replace_fields'].some((key) => patch[key] !== undefined)) throw new ValidationError('approval fields cannot change', 'fields')
-  const named = ['closes_on', 'level', 'title', 'why', 'steps', 'links', 'tried', 'only_you', 'plan', 'spend', 'message', 'permission', 'consent_blocked_by', 'summary', 'minutes', 'after', 'blocks', 'add_fields', 'remove_fields', 'replace_fields'].filter(
+  const named = ['closes_on', 'level', 'title', 'why', 'steps', 'links', 'tried', 'only_you', 'plan', 'spend', 'message', 'permission', 'consent_blocked_by', 'summary', 'minutes', 'after', 'blocks'].filter(
     (key) => patch[key] !== undefined,
   )
   if (patch.level !== undefined && !LEVELS.includes(patch.level)) {
@@ -701,51 +700,12 @@ export function validateUpdate(ask, patch) {
   }
   if (named.length === 0) {
     throw new ValidationError(
-      'nothing to update — pass a changed ask property or fields',
+      'nothing to update — pass a changed ask property (title, why, steps, links, tried, only_you, plan, spend, message, permission, consent_blocked_by, summary, minutes, after, blocks, closes_on, level)',
     )
   }
 
   if (!['question', 'permission'].includes(ask.purpose) && (!ask.tried?.length || !ask.only_you) && (patch.tried === undefined || patch.only_you === undefined)) {
     throw new ValidationError('this ask predates the filing gate; include tried and only_you in the update')
-  }
-
-  let fields = ask.fields
-  if (patch.replace_fields !== undefined) {
-    if (!Array.isArray(patch.replace_fields)) {
-      throw new ValidationError('must be an array of fields', 'replace_fields')
-    }
-    fields = patch.replace_fields
-  }
-
-  if (patch.remove_fields !== undefined) {
-    if (!Array.isArray(patch.remove_fields)) {
-      throw new ValidationError('must be an array of field names', 'remove_fields')
-    }
-    const drop = new Set(
-      patch.remove_fields.map((name, i) => str(name, `remove_fields[${i}]`, { max: 48 })),
-    )
-    for (const name of drop) {
-      // Naming a field that is not there means the agent is working from a
-      // stale copy of the ask. Say so rather than silently doing nothing.
-      if (!fields.some((field) => field.name === name)) {
-        throw new ValidationError(`no field named "${name}" on this ask`, 'remove_fields')
-      }
-    }
-    fields = fields.filter((field) => !drop.has(field.name))
-  }
-
-  if (patch.add_fields !== undefined) {
-    if (!Array.isArray(patch.add_fields)) {
-      throw new ValidationError('must be an array of fields', 'add_fields')
-    }
-    for (const raw of patch.add_fields) {
-      // Adding a name that already exists is a REVISION of that question —
-      // reworded, new choices — not a duplicate. It keeps its position, so the
-      // human does not see the list reshuffle under them mid-answer.
-      const name = isPlainObject(raw) ? raw.name : undefined
-      const at = fields.findIndex((field) => field.name === name)
-      fields = at >= 0 ? fields.map((field, i) => (i === at ? raw : field)) : [...fields, raw]
-    }
   }
 
   const merged = validateAsk({
@@ -755,7 +715,7 @@ export function validateUpdate(ask, patch) {
     level: patch.level ?? ask.level,
     title: patch.title ?? ask.title,
     why: patch.why ?? ask.why,
-    fields: APPROVAL_PURPOSES.includes(ask.purpose) ? undefined : fields,
+    fields: (ask.kind === 'page' || APPROVAL_PURPOSES.includes(ask.purpose)) ? undefined : ask.fields,
     plan: patch.plan ?? ask.plan, spend: patch.spend ?? ask.spend, message: patch.message ?? ask.message, permission: patch.permission ?? ask.permission,
     summary: patch.summary ?? ask.summary, minutes: patch.minutes ?? ask.minutes, after: patch.after ?? ask.after, blocks: patch.blocks ?? ask.blocks,
     consent_blocked_by: patch.consent_blocked_by ?? ask.consent_blocked_by,
