@@ -16,6 +16,15 @@ import { createWriteStream } from 'node:fs'
 import { mkdirSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
+/** Is this submission empty? The only content rule a page has. A page asks for
+ * the notes box and nothing more: no length, no format, no judgement. An
+ * attachment alone is a submission; whitespace is not. */
+export function isEmptySubmission({ fields = {}, files = [] } = {}) {
+  if (Array.isArray(files) && files.length > 0) return false
+  return !Object.values(fields).some((value) =>
+    typeof value === 'string' ? value.trim() !== '' : value !== undefined && value !== null)
+}
+
 export const SUBMIT_LIMITS = {
   maxFieldBytes: 1024 * 1024,      // one field value
   maxFields: 200,

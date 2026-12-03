@@ -80,11 +80,22 @@ export async function recheckNotice(ask, afterMs = 30 * 60 * 1000) {
   return postNotice(ask, 'unblock-recheck', text)
 }
 
+export function originFinishedText(ask) {
+  // A page ask has no field list -- the page owns its names -- so the submission
+  // ITSELF is what the notice has to carry. Rendering only declared fields sent
+  // "origin finished; act or drop:" followed by nothing.
+  const answers = ask.fields.length
+    ? ask.fields.filter((field) => Object.hasOwn(ask.answers, field.name)).map((field) =>
+        field.type === 'secret'
+          ? field.label + ': (secret; collect with unblock_check ' + ask.ticket + ')'
+          : field.label + ': ' + (typeof ask.answers[field.name] === 'string' ? ask.answers[field.name] : JSON.stringify(ask.answers[field.name])))
+    : Object.entries(ask.answers ?? {}).map(([name, value]) => name + ': ' + (typeof value === 'string' ? value : JSON.stringify(value)))
+  if (!ask.fields.length && ask.reply) answers.push('reply: ' + ask.reply)
+  return ('[unblock ' + ask.ticket + '] Alex answered "' + ask.title + '" after the lane that filed it finished (origin finished; act or drop): ' + answers.join('; ')).slice(0, 700)
+}
+
 export async function originFinishedNotice(ask) {
-  const answers = ask.fields.filter((field) => Object.hasOwn(ask.answers, field.name)).map((field) =>
-    field.type === 'secret' ? `${field.label}: (secret; collect with unblock_check ${ask.ticket})` : `${field.label}: ${typeof ask.answers[field.name] === 'string' ? ask.answers[field.name] : JSON.stringify(ask.answers[field.name])}`)
-  const text = `[unblock ${ask.ticket}] Alex answered "${ask.title}" after the lane that filed it finished (origin finished; act or drop): ${answers.join('; ')}`.slice(0, 700)
-  return postNotice(ask, 'unblock-origin-finished', text)
+  return postNotice(ask, 'unblock-origin-finished', originFinishedText(ask))
 }
 
 /**

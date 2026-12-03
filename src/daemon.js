@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { applyConfig, daemonRoot } from './config.js'
 import { createLivedocApprovals } from './scope-approvals.js'
 import { APPROVAL_PURPOSES, normalizeOrigin, optionalScrub, validateAsk, validateUpdate, ValidationError } from './schema.js'
-import { parseSubmission } from './page-submit.js'
+import { parseSubmission, isEmptySubmission } from './page-submit.js'
 import { PAGE_FILE, renderPageTemplate } from './page-template.js'
 import { resolveOembed } from './oembed.js'
 import { SecretStore } from './secrets.js'
@@ -1036,6 +1036,9 @@ async function submitAskPage(req, res, ask, answeredVia) {
   } catch (error) {
     return sendJson(res, error.status || 400, { error: error.message, code: error.code || 'BAD_SUBMISSION' })
   }
+  if (isEmptySubmission({ fields: parsed.fields, files: parsed.files })) {
+    return sendJson(res, 400, { error: 'the page is empty; write your answer or a note before sending', code: 'EMPTY_SUBMISSION' })
+  }
   const values = { ...parsed.fields }
   if (parsed.files.length) {
     values._attachments = parsed.files.map((file) => ({
@@ -1817,7 +1820,7 @@ async function submitAskPage(req, res, ask, answeredVia) {
       if (error.code === 'ALREADY_PARKED' || error.code === 'ALREADY_OPEN') {
         return sendJson(res, 409, { error: error.message, code: error.code, ticket: error.ticket })
       }
-      if (['ALEX_RESOLVES', 'HUMAN_ONLY', 'STALE_REVISION', 'RELAY_NO_SECRETS', 'WHOLE_ASK_ONLY', 'NOTE_MEANS_CHANGE', 'INVALID_VERDICT', 'RECEIPT_NOT_ALLOWED', 'PAY_NOT_ALLOWED'].includes(error.code)) return sendJson(res, error.status || (error.code === 'PAY_NOT_ALLOWED' || error.code === 'RECEIPT_NOT_ALLOWED' ? 409 : 400), { error: error.message, code: error.code, ...(error.details || {}) })
+      if (['ALEX_RESOLVES', 'HUMAN_ONLY', 'STALE_REVISION', 'RELAY_NO_SECRETS', 'WHOLE_ASK_ONLY', 'PAGE_NO_FIELD_BOUNCE', 'NOTE_MEANS_CHANGE', 'INVALID_VERDICT', 'RECEIPT_NOT_ALLOWED', 'PAY_NOT_ALLOWED'].includes(error.code)) return sendJson(res, error.status || (error.code === 'PAY_NOT_ALLOWED' || error.code === 'RECEIPT_NOT_ALLOWED' ? 409 : 400), { error: error.message, code: error.code, ...(error.details || {}) })
       if (error.code === 'ASK_NOT_OPEN') {
         return sendJson(res, 409, { error: error.message, code: error.code, status: error.askStatus })
       }

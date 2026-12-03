@@ -770,6 +770,14 @@ export class Store {
       if (values.edited_text != null && typeof values.edited_text !== 'string') error('INVALID_VERDICT', 'edited text must be text', 400)
       if (ask.status !== 'open') error('ASK_NOT_OPEN', `ask ${ask.ticket} is ${ask.status}`, 409)
     }
+
+    if (ask.kind === 'page' && fieldBounce && Object.keys(fieldBounce).length) {
+      // A page has no fields to bounce: the page owns its names, so there is
+      // no per-question send-back. Refuse it rather than ignoring the request.
+      const err = new Error('a page answer cannot be sent back per field; send the whole ask back')
+      err.code = 'PAGE_NO_FIELD_BOUNCE'; err.status = 400
+      throw err
+    }
     if (CLOSED_TO_ANSWERS.includes(ask.status)) throw finished(ask)
 
     const known = new Set(ask.fields.map((f) => f.name))
