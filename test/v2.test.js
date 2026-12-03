@@ -136,7 +136,14 @@ test('human-only, strict verdict, revision, immutable answered ask', async () =>
     assert.equal(result.status, status)
     assert.equal(result.json.code, code)
   }
-  const rejectedFields = await post(`${path}/update`, { add_fields: [] }); assert.equal(rejectedFields.status, 400); assert.equal(rejectedFields.json.path, 'fields')
+  // C4 removed FIELD EDITS (add_fields/remove_fields/replace_fields). The page
+  // is the form now, so editing a field list was the old design way of
+  // mutating a question after it was asked. The refusal is explicit, not a
+  // silent ignore, and this assertion documents that contract change.
+  const rejectedFields = await post(`${path}/update`, { add_fields: [] })
+  assert.equal(rejectedFields.status, 400)
+  assert.equal(rejectedFields.json.path, 'fields')
+  assert.match(rejectedFields.json.error, /removed in C4/)
   const approved = await approve(updated.json.ask, { verdict: 'approve' })
   assert.equal(approved.status, 200, JSON.stringify(approved.json))
   const secondAnswer = await approve(updated.json.ask, { verdict: 'approve' })

@@ -691,6 +691,13 @@ function validateAskFirst(raw) {
  */
 export function validateUpdate(ask, patch) {
   if (!isPlainObject(patch)) throw new ValidationError('update must be an object')
+  const removedFieldEdits = ['add_fields', 'remove_fields', 'replace_fields'].filter((key) => patch[key] !== undefined)
+  if (removedFieldEdits.length) {
+    // C4 removed FIELD EDITS: the page is the form, so a question is edited by
+    // editing the page, not by mutating the ask field list. Refuse explicitly
+    // rather than ignoring the keys, so an old caller cannot believe it edited.
+    throw new ValidationError('field edits were removed in C4: ' + removedFieldEdits.join(', ') + ' cannot change an ask; the page is the form', 'fields')
+  }
   if (patch.purpose !== undefined) throw new ValidationError('purpose cannot change', 'purpose')
   const named = ['closes_on', 'level', 'title', 'why', 'steps', 'links', 'tried', 'only_you', 'plan', 'spend', 'message', 'permission', 'consent_blocked_by', 'summary', 'minutes', 'after', 'blocks'].filter(
     (key) => patch[key] !== undefined,

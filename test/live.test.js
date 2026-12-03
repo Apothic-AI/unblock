@@ -115,7 +115,9 @@ test('live asks', async (t) => {
 
     await json(base, `/api/asks/${created.body.ticket}/update`, {
       method: 'POST',
-      body: JSON.stringify({ add_fields: [textField('region')] }),
+      // C4 removed field edits. This subtest is about the EVENTS, not fields:
+      // an ordinary revision of a surviving verb emits the same updated frame.
+      body: JSON.stringify({ why: 'The region matters too.' }),
     })
     const updated = await next()
     assert.equal(updated.event, 'updated')

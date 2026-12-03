@@ -58,7 +58,6 @@ test('daemon MCP HTTP shares stdio tools and isolates request identity', { timeo
   assert.deepEqual(await http('tools/list', {}, identity), (await stdio('tools/list')).result)
   const filed = await http('tools/call', { name: 'unblock_file', arguments: {
     title: 'HTTP identity test', why: 'A human must answer.', only_you: 'message', tried: ['Checked available tools.'],
-    fields: [{ name: 'answer', type: 'text', label: 'Answer', required: true }],
   } }, identity)
   const ticket = filed.structuredContent.ticket
   const peek = { name: 'unblock_peek', arguments: { ticket } }
@@ -69,7 +68,6 @@ test('daemon MCP HTTP shares stdio tools and isolates request identity', { timeo
   assert.equal(httpPeek.structuredContent.ask.project, 'http-project')
   const fallback = await http('tools/call', { name: 'unblock_file', arguments: {
     title: 'Claude session fallback', why: 'A human must answer.', only_you: 'message', tried: ['Checked available tools.'],
-    fields: [{ name: 'answer', type: 'text', label: 'Answer', required: true }],
   } }, { 'X-Claude-Session': 'claude-fallback' })
   const fallbackPeek = await http('tools/call', { name: 'unblock_peek', arguments: { ticket: fallback.structuredContent.ticket } })
   assert.equal(fallbackPeek.structuredContent.ask.origin.session_id, 'claude-fallback')
