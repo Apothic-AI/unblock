@@ -58,7 +58,10 @@ export async function bootFixtureDaemon({
       origin,
     }),
   })
-  if (!filed.ok) throw new Error(await filed.text())
+  // A fixture that cannot file must not leave its daemon listening: the test
+  // runner waits for every open handle, so a red fixture would hang the gate
+  // instead of printing a summary. Close before throwing.
+  if (!filed.ok) { const text = await filed.text(); await daemon.close(); throw new Error(text) }
   const body = await filed.json()
   if (ready) {
     const marked = await fetch(`${base}/api/asks/${body.ticket}/update`, {
@@ -66,7 +69,7 @@ export async function bootFixtureDaemon({
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth}` },
       body: JSON.stringify({ ready: true }),
     })
-    if (!marked.ok) throw new Error(await marked.text())
+    if (!marked.ok) { const text = await marked.text(); await daemon.close(); throw new Error(text) }
   }
 
   return {
