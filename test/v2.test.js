@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { cliEnv } from './helpers/lane-env.js'
+import { Store } from '../src/store.js'
+import { validateAsk, normalizeOrigin } from '../src/schema.js'
 
 const state = mkdtempSync(join(process.env.UNBLOCK_TEST_TMPDIR || tmpdir(), 'unblock-v2-'))
 process.env.UNBLOCK_STATE_DIR = state
@@ -246,21 +248,6 @@ test('revision two metadata and relay shapes cross HTTP and CLI', async () => {
   assert.equal(revised.json.ask.revision, 2)
   for (const [key, value] of Object.entries(changed)) assert.deepEqual(revised.json.ask[key], value)
 
-  const question = await create({ kind: 'file', title: `Question ${++number}`, purpose: 'question', why: 'Choose the response format.',
-    steps: ['Review the available options'], fields: [
-      { name: 'format', step: 1, type: 'choice', label: 'Preferred format', multi: true,
-        choices: [{ value: 'a', label: 'First', description: 'A brief response' }, { value: 'b', label: 'Second', description: 'A long response' }] },
-      { name: 'other', type: 'text', label: 'Other', required: false },
-    ] })
-  assert.equal(question.only_you, null)
-  assert.deepEqual(question.tried, [])
-  assert.equal(question.fields[0].step, 1)
-  assert.equal(question.fields[0].choices[0].description, 'A brief response')
-  const changedQuestion = await post(`/api/asks/${question.ticket}/update`, { steps: ['Review the available options', 'Pick another format'],
-    add_fields: [{ name: 'format', step: 2, type: 'choice', label: 'Preferred format', choices: [{ value: 'a', label: 'First', description: 'Small' }, { value: 'b', label: 'Second' }] }] })
-  assert.equal(changedQuestion.status, 200, JSON.stringify(changedQuestion.json))
-  assert.equal(changedQuestion.json.ask.fields[0].step, 2)
-  assert.equal(changedQuestion.json.ask.fields[0].choices[0].description, 'Small')
 })
 
 test('revision two approval send-back and permission human gate', async () => {
@@ -296,6 +283,47 @@ test('revision two approval send-back and permission human gate', async () => {
   assert.equal(updated.status, 200, JSON.stringify(updated.json))
   assert.equal(updated.json.ask.revision, 2)
   assert.equal(updated.json.ask.permission.summary, 'Read only one file')
+})
+
+
+test('field edits on a legacy ask: the fields still read, an update cannot change them', async () => {
+  // Before C4 the metadata test above also created a field ask and asserted that
+  // add_fields reworded a question (step 2, new choice descriptions). Field
+  // mutation is gone for NEW AND LEGACY asks alike; legacy asks keep their fields
+  // READABLE and answerable. The ask is built through the legacy storage path
+  // because the filing surface now refuses fields, then read through the daemon.
+  const store = new Store(join(state, 'queue.db'))
+  const legacy = store.create(validateAsk({
+    kind: 'file', purpose: 'question', title: 'Question ' + (++number), why: 'Choose the response format.',
+    steps: ['Review the available options'],
+    fields: [
+      { name: 'format', step: 1, type: 'choice', label: 'Preferred format', multi: true,
+        choices: [{ value: 'a', label: 'First', description: 'A brief response' }, { value: 'b', label: 'Second', description: 'A long response' }] },
+      { name: 'other', type: 'text', label: 'Other', required: false },
+    ],
+  }), normalizeOrigin({ agent: 'legacy' }))
+  store.close()
+
+  const read = await raw('/api/asks/' + legacy.ticket)
+  assert.equal(read.status, 200, JSON.stringify(read.json))
+  assert.equal(read.json.fields[0].step, 1, 'a legacy field keeps its step')
+  assert.equal(read.json.fields[0].choices[0].description, 'A brief response', 'and its choices')
+
+  const refused = await post('/api/asks/' + legacy.ticket + '/update', {
+    steps: ['Review the available options', 'Pick another format'],
+    add_fields: [{ name: 'format', step: 2, type: 'choice', label: 'Preferred format', choices: [{ value: 'a', label: 'First', description: 'Small' }, { value: 'b', label: 'Second' }] }],
+  })
+  assert.equal(refused.status, 400, JSON.stringify(refused.json))
+  assert.equal(refused.json.path, 'fields')
+
+  const after = await raw('/api/asks/' + legacy.ticket)
+  assert.equal(after.json.fields[0].step, 1, 'a refused update is a no-op: the step is unchanged')
+  assert.equal(after.json.fields[0].choices[0].description, 'A brief response')
+  assert.deepEqual(after.json.fields[1], read.json.fields[1])
+
+  const answered = await post('/api/answer', { ticket: legacy.ticket, values: { format: 'a', other: 'second option' } })
+  assert.equal(answered.status, 200, JSON.stringify(answered.json))
+  assert.equal(answered.json.ask.status, 'answered', 'and it is still answerable')
 })
 
 test('revision two validates step indexes and option descriptions', async () => {
