@@ -1579,8 +1579,14 @@ async function submitAskPage(req, res, ask, answeredVia) {
       // renders it today, which makes it a trap for whoever adds the first
       // renderer rather than a bug you would notice.
       const note = optionalScrub(body.note, 600)
+      // swarm-j545: a cancellation records WHO as well as why. The write site cannot
+      // know the caller, so the actor is resolved here: a signed-in human is named by
+      // humanVia; a machine caller (CLI, MCP, a pane hook) names itself through
+      // `body.actor`, and is scrubbed like every other agent-supplied string. An
+      // anonymous local call falls back to the transport it came over, never to NULL.
+      const actor = humanVia(req) || optionalScrub(body.actor, 120) || 'local'
       const ask = await withTicket(ticket, async () => {
-        const cancelled = store.cancel(ticket, note)
+        const cancelled = store.cancel(ticket, note, actor)
         await flushSecretDeletes()
         return cancelled
       })

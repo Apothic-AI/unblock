@@ -560,7 +560,7 @@ async function dismiss() {
   if (isApproval(ask) && !needHuman(dismiss)) return
   busy = true
   try {
-    await api(`/api/asks/${encodeURIComponent(ask.ticket)}/cancel`, { note: DISMISS_NOTE })
+    await api(`/api/asks/${encodeURIComponent(ask.ticket)}/cancel`, { note: DISMISS_NOTE, actor: 'tui' })
     setFooter(`closed ${ask.ticket} — the agent will re-check`, 'ok')
     expanded = null
     data.asks = data.asks.filter((item) => item.ticket !== ask.ticket)

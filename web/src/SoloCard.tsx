@@ -531,7 +531,7 @@ export function SoloCard({ ask, onFinished, onReload, queueSend, recovery, voice
     if (isBusy) return
     setState('sending'); setStatus('Closing…'); setErrorText('')
     try {
-      await api(`/api/asks/${encodeURIComponent(ask.ticket)}/cancel`, { note: DISMISS_NOTE })
+      await api(`/api/asks/${encodeURIComponent(ask.ticket)}/cancel`, { note: DISMISS_NOTE, actor: 'web' })
       clearLocal(ask.ticket)
       setState('done'); setStatus('Closed — the agent will re-check')
       finish()

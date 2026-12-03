@@ -47,6 +47,21 @@ function agentKey(origin) {
 /** Statuses an answer can no longer change. A sent-back ask is done too: the agent re-asks. */
 export const CLOSED_TO_ANSWERS = ['collected', 'cancelled', 'expired', 'bounced', 'orphaned']
 
+/**
+ * The reason a cancellation records when its caller supplied none.
+ *
+ * swarm-j545: two writers cancelled asks and only one of them wrote
+ * `close_reason`, so 32 cancels read as "dropped gates" while their real reason
+ * sat in `note`. The read side keys on `close_reason`, so the column has to be
+ * written by EVERY cancellation — never left NULL. A caller with nothing to say
+ * gets this explicit machine reason instead of an empty column, which keeps the
+ * record honest ("no reason was given") rather than absent, and keeps the ask
+ * cancellable: refusing would strand pane-exit and API cancels that must not
+ * fail. `droppedGates()` counts this value, so nothing that records no reason
+ * can hide behind a non-NULL column.
+ */
+export const NO_CLOSE_REASON = 'unspecified'
+
 export function finished(ask) {
   const error = new Error(`ask ${ask.ticket} is ${ask.status}`)
   error.status = 410
@@ -259,7 +274,7 @@ export class Store {
     this.#addColumn('asks', 'recheck_error_reason', 'TEXT')
     this.#addColumn('asks', 'weekly_at', 'INTEGER')
     for (const name of ['kept_at', 'set_aside_at', 'routed_at']) this.#addColumn('asks', name, 'INTEGER')
-    for (const name of ['closes_on_json', 'close_reason', 'set_aside_reason']) this.#addColumn('asks', name, 'TEXT')
+    for (const name of ['closes_on_json', 'close_reason', 'set_aside_reason', 'closed_by']) this.#addColumn('asks', name, 'TEXT')
     this.#addColumn('asks', 'reping_unavailable_at', 'INTEGER')
     // An answered ask whose answer could not reach the lane that filed it. `delivery`
     // is 'none' only when the attempt is given up with a recorded `delivery_reason`:
@@ -612,6 +627,7 @@ export class Store {
       weekly_at: row.weekly_at ?? undefined,
       closes_on: row.closes_on_json ? JSON.parse(row.closes_on_json) : undefined,
       close_reason: row.close_reason ?? undefined,
+      closed_by: row.closed_by ?? undefined,
       kept_at: row.kept_at ?? undefined,
       set_aside_at: row.set_aside_at ?? undefined,
       set_aside_reason: row.set_aside_reason ?? undefined,
@@ -1036,11 +1052,12 @@ export class Store {
     return this.get(ticket)
   }
 
-  autoClose(ticket, reason) {
+  autoClose(ticket, reason, actor = 'daemon') {
     const ask = this.get(ticket)
     if (!ask || ask.status !== 'open') return null
     return this.#transact(() => {
-      this.#db.prepare("UPDATE asks SET status = 'cancelled', closed_at = ?, close_reason = ?, note = ? WHERE ticket = ? AND status = 'open'").run(nowMs(), reason, `closed by itself: ${reason}`, ticket)
+      this.#db.prepare("UPDATE asks SET status = 'cancelled', closed_at = ?, close_reason = ?, closed_by = ?, note = ? WHERE ticket = ? AND status = 'open'")
+        .run(nowMs(), reason || NO_CLOSE_REASON, actor, `closed by itself: ${reason || NO_CLOSE_REASON}`, ticket)
       this.#queueDropped(secretRecords(ask))
       return this.get(ticket)
     })
@@ -1129,8 +1146,16 @@ export class Store {
    * cancelled: once a human has answered, bounced, or the answer sits
    * orphaned, the record holds their work, and an agent superseding its own
    * stale question must not be able to erase it. Collect it instead.
+   *
+   * swarm-j545: a cancellation ALWAYS records a reason and an actor. Before this,
+   * the caller's reason went to `note` only, and `close_reason` — the column every
+   * reader (operator-queue.py, `unblock list`) keys on — stayed NULL for all 32
+   * cancels that did not come from `autoClose`. The record was not destroyed, it
+   * was filed under a name nobody read. `reason` is written to `close_reason` as
+   * well as `note`, so both views agree, and an omitted reason becomes the
+   * explicit `NO_CLOSE_REASON` rather than an empty column.
    */
-  cancel(idOrTicket, note) {
+  cancel(idOrTicket, reason, actor = 'unspecified') {
     const ask = this.get(idOrTicket)
     if (!ask) return null
     if (ask.status !== 'open') {
@@ -1141,14 +1166,36 @@ export class Store {
       err.askStatus = ask.status
       throw err
     }
+    const why = typeof reason === 'string' && reason.trim() ? reason.trim() : NO_CLOSE_REASON
+    const by = typeof actor === 'string' && actor.trim() ? actor.trim() : 'unspecified'
+    const note = typeof reason === 'string' ? reason : null
     // A partly answered ask can already hold a secret; it is never delivered now.
     return this.#transact(() => {
       this.#db
-        .prepare(`UPDATE asks SET status = 'cancelled', closed_at = ?, note = ? WHERE id = ?`)
-        .run(nowMs(), note ?? null, ask.id)
+        .prepare(`UPDATE asks SET status = 'cancelled', closed_at = ?, close_reason = ?, closed_by = ?, note = ? WHERE id = ?`)
+        .run(nowMs(), why, by, note, ask.id)
       this.#queueDropped(secretRecords(ask))
       return this.get(ask.id)
     })
+  }
+
+  /**
+   * Cancellations that recorded no reason, as their own state rather than an
+   * absence — the read view operator-queue.py reports as DROPPED GATES.
+   *
+   * Keys on the same predicate as `read_dropped()` there: a NULL/empty
+   * `close_reason`, plus the `NO_CLOSE_REASON` machine value that a caller with
+   * nothing to say now records. Rows written before swarm-j545 kept their reason
+   * in `note`, so this state is historical as well as live; it is a set, not a
+   * count, so a caller can name the tickets it must re-file.
+   */
+  droppedGates() {
+    return this.#db
+      .prepare(`SELECT ticket FROM asks WHERE status = 'cancelled'
+        AND (close_reason IS NULL OR trim(close_reason) = '' OR close_reason = ?)
+        ORDER BY closed_at DESC`)
+      .all(NO_CLOSE_REASON)
+      .map(({ ticket }) => ticket)
   }
 
   /** The agent is gone. Answers are kept so a later agent can claim them by ticket. */

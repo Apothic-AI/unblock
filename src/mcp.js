@@ -464,7 +464,9 @@ export class McpConnection {
     if (name === 'unblock_cancel') {
       const body = await daemonFetch(`/asks/${encodeURIComponent(args.ticket)}/cancel`, {
         method: 'POST',
-        body: JSON.stringify({ note: args.note }),
+        // swarm-j545: the actor travels with the reason. An MCP agent cancelling its
+        // own ask names the lane that asked, so the record says who withdrew it.
+        body: JSON.stringify({ note: args.note, actor: laneIdentity(identity).lane_name || 'mcp' }),
       })
       return textResult(`Cancelled ${body.ask.ticket}.`, { ask: body.ask })
     }

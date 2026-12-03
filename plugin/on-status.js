@@ -18,7 +18,7 @@ try {
     // Leave answers claimable, but stop showing asks for a pane that is gone.
     const { asks } = await api('/api/asks?profile=*')
     for (const ask of asks.filter((a) => a.origin?.pane_id === String(paneId))) {
-      await api(`/api/asks/${ask.ticket}/cancel`, { note: 'pane exited' }).catch(() => {})
+      await api(`/api/asks/${ask.ticket}/cancel`, { note: 'pane exited', actor: 'plugin:on-status' }).catch(() => {})
     }
     for (const entry of entries(String(paneId))) remove(entry.ticket)
     process.exit(0)
@@ -30,7 +30,7 @@ try {
       if (Date.now() - Date.parse(entry.created_at) < 10000) continue
       try {
         const ask = await request(`/api/asks/${entry.ticket}`)
-        if (ask.status === 'open') await request(`/api/asks/${entry.ticket}/cancel`, { note: 'the agent is no longer waiting' })
+        if (ask.status === 'open') await request(`/api/asks/${entry.ticket}/cancel`, { note: 'the agent is no longer waiting', actor: 'plugin:on-status' })
       } catch { /* missing ask or daemon */ }
       remove(entry.ticket)
     }

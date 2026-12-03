@@ -342,3 +342,69 @@ append an entry after landing a change. A few lines per entry, not an essay.
   graphics, which includes every pane on this host, and the only thing it offers is a URL
   that a narrow footer wraps.
 
+### 2026-12-03 — A cancellation always records a reason and an actor (swarm-j545)
+
+- **Problem:** 23 asks across 19 projects were cancelled in 2.6 s (05:03:39.600Z–05:03:42.175Z,
+  ~100 ms apart) with a NULL `close_reason`. `operator-queue.py` reported them, with 9 more, as
+  DROPPED GATES (32). The bead's premise was that the writer *dropped* reasons, and that a
+  burst-shaped patch on whatever swept at 05:03 would be the wrong fix. Measuring the rows
+  contradicted the premise in two ways. (1) **No reason was lost.** All 32 null-`close_reason`
+  cancels carry a non-empty `note` (32/32). `autoClose()` wrote `close_reason`; `cancel()` wrote
+  only `note` — and every reader keys on `close_reason`. The reason was not destroyed, it was
+  filed under a name nobody read. (2) **The burst was not a sweep.** A backup directory
+  `~/Documents/Assistant/unblock-backup-2026-12-03/` was written at 05:03:28Z holding
+  `to-close.txt` with 24 tickets; the burst begins 11 s later and 23 of the 24 match exactly. The
+  24th (`ub_qat3vd`) was `draft`, and `cancel()` refuses non-open asks. Every burst row's note
+  reads *"Cleared by operator Dec 3 2026 - fresh start (backed up to ...)"*. It was a deliberate,
+  backed-up, operator-directed clear driven by a ticket list — not a runaway sweeper, and not an
+  expiry sweep. The missing reason was real; a rogue actor was not.
+- **Change:** `store.cancel(reason, actor)` now writes `close_reason` AND `note`, plus a new
+  `closed_by` column; a missing/whitespace reason becomes the explicit machine value
+  `NO_CLOSE_REASON = 'unspecified'` instead of NULL. `autoClose(reason, actor='daemon')` records
+  `closed_by` too. The daemon's `/cancel` route resolves the actor (`humanVia(req)` →
+  `body.actor` → `'local'`) and every in-tree caller names itself (`cli`, `mcp`/lane name,
+  `plugin:on-status`, `tui`, `web`). New `store.droppedGates()` exposes the read-side split over
+  the same predicate operator-queue.py uses, so store and consumer can be checked against each
+  other.
+- **Why this approach (and not the alternatives):** *At the write site,* because a caller cannot be
+  trusted to remember and there were two callers writing the same state two different ways — the
+  disagreement between them WAS the bug. *Record an explicit machine reason* rather than refuse:
+  refusing would strand the legitimate no-reason cancels (`plugin/on-status.js` on pane exit, an
+  agent withdrawing its own stale ask) and turn a bookkeeping defect into a queue that cannot be
+  cleared. A recorded "no reason was given" is honest and countable; a NULL is ambiguous. Rejected:
+  patching the 05:03 sweeper (passes the bead, leaves the two-week habit — and the burst turned out
+  not to be a sweeper at all); backfilling the 32 historical rows (they must be re-filed from their
+  stored payloads as a decision, not silently restored); changing `operator-queue.py` (it is already
+  correct — it is the store that disagreed with it).
+- **Tested:** `test/cancel-reason.test.js` 7/7 — no reason → `unspecified` + actor, never NULL; a
+  real reason survives verbatim with `note` unchanged and the actor recorded; whitespace is not a
+  reason; `autoClose` records `daemon`; the read split, where a reasoned cancel is not a dropped
+  gate while a machine-reason one and a legacy NULL-`close_reason` row (written through a second
+  connection, the shape the old writer produced) both are; and a cross-view test pinning
+  `Store.droppedGates()` to the exact predicate `read_dropped()` runs in
+  `home/.overlord/tools/operator-queue.py`, so the two views cannot drift apart again.
+  Full suite `node --test test/*.test.js`, two consecutive runs on this tree:
+  **590 tests / 583 pass / 4 fail / 3 skipped**, and **590 / 582 / 5 / 3** when the `weekly-keep`
+  flake fired. Baseline on the untouched tree: **583 / 575 / 5 / 3**; the +7 tests are the new file.
+  The four deterministic reds are the ones the bead names — `explainer-answer-render` and the three
+  `scope-*` fence tests — and no new red appeared in either run.
+  On `weekly-keep.test.js` "keep clears the weekly park…": it is a LOAD-SENSITIVE FLAKE, not a fifth
+  deterministic failure. Measured — 8/8 pass when run serially, 5/6 fail when six copies run
+  concurrently (the full suite's CPU contention is the same condition), and it also failed in the
+  baseline run taken before any edit here. `weekly-keep.test.js` is unmodified by this change. The
+  bead expected four reds; that is the true deterministic count, and this is the fifth intermittent
+  one to be aware of.
+- **Read-side finding (reported before changing behaviour):** the store and `operator-queue.py` DID
+  disagree, and not in the direction the bead assumed. They agreed on the COUNT (32 null-reason
+  cancels both ways) but disagreed on the MEANING: operator-queue.py called those rows "cancelled
+  with no reason", while the store held a reason for every one of them in `note`. The store was the
+  one mis-filing, so the fix belongs at the writer, and `droppedGates()` plus the cross-view test
+  now keep the two predicates identical. One deliberate follow-on: `operator-queue.py`'s predicate
+  was extended to count the `unspecified` machine value. Not doing so would have been the same bug
+  in reverse — a reasonless cancel with a non-NULL `close_reason` would have been laundered into
+  "answered" and vanished from DROPPED GATES. That file is in `home/.overlord/`, outside
+  `src/herdr-plugins/unblock`, so it is called out here; its own DECISIONS.md records it.
+- **If reverted:** the two writers disagree again, so every cancel that is not an `autoClose`
+  records its reason in `note` and leaves `close_reason` NULL — indistinguishable from a sweep with
+  no reason, and reported as a DROPPED GATE by any reader. The next bulk clear silently recreates
+  the conditions of this bead, and the actor of a cancellation becomes unknowable again.

@@ -503,7 +503,7 @@ async function close(args) {
   const { rest } = flags(args, {})
   const [ticket, ...reason] = rest
   if (!ticket || !reason.join(' ').trim()) fail('usage: unblock close <ticket> <reason...>')
-  const result = await request(`/api/asks/${encodeURIComponent(ticket)}/cancel`, { note: reason.join(' ') })
+  const result = await request(`/api/asks/${encodeURIComponent(ticket)}/cancel`, { note: reason.join(' '), actor: 'cli' })
   output({ ask: safe(result.ask) }, `closed ${ticket}`)
 }
 async function readBody(path) {
