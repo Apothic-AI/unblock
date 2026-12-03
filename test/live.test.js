@@ -154,6 +154,9 @@ test('live asks', async (t) => {
   })
 
   await t.test('adds a question without losing the answers already typed', async () => {
+    // Before C4 this asserted that add_fields ADDED a question. Field edits are
+    // not part of the update surface any more, so the assertion is now that the
+    // refusal is a no-op: nothing is added, and nothing already typed is lost.
     const created = await file(base, [textField('host')])
     await json(base, '/api/draft', {
       method: 'POST',
@@ -164,102 +167,102 @@ test('live asks', async (t) => {
         reply: 'half written',
       }),
     })
-    const updated = await json(base, `/api/asks/${created.body.ticket}/update`, {
+    const updated = await json(base, '/api/asks/' + created.body.ticket + '/update', {
       method: 'POST',
       body: JSON.stringify({ why: 'The region matters too.', add_fields: [textField('region')] }),
     })
-    assert.equal(updated.response.status, 200)
-    assert.deepEqual(updated.body.ask.fields.map((field) => field.name), ['host', 'region'])
-    assert.equal(updated.body.ask.why, 'The region matters too.')
-    assert.equal(updated.body.ask.status, 'open')
-    assert.equal(updated.body.ask.draft.host, 'db-3')
-    assert.equal(updated.body.ask.field_context.host, 'the replica, not the primary')
-    assert.equal(updated.body.ask.draft_reply, 'half written')
-    assert.ok(updated.body.ask.updated_at > 0)
+    assert.equal(updated.response.status, 400)
+    assert.equal(updated.body.path, 'fields')
+    const after = await json(base, '/api/asks/' + created.body.ticket)
+    assert.deepEqual(after.body.fields.map((field) => field.name), ['host'])
+    assert.equal(after.body.why, created.body.why, 'a refused update changes nothing, including the why')
+    assert.equal(after.body.draft.host, 'db-3', 'the answers already typed are untouched')
+    assert.equal(after.body.field_context.host, 'the replica, not the primary')
+    assert.equal(after.body.draft_reply, 'half written')
   })
 
-  await t.test('removing a question takes its draft and its note with it', async () => {
+    await t.test('removing a question takes its draft and its note with it', async () => {
+    // Before C4 this asserted that remove_fields dropped a question and took its
+    // draft and note with it. Field edits are refused now, so the assertion is
+    // that the refusal leaves the question, its draft and its note where they are.
     const created = await file(base, [textField('host'), textField('region')])
     await json(base, '/api/draft', {
       method: 'POST',
-      body: JSON.stringify({
-        ticket: created.body.ticket,
-        values: { host: 'db-4', region: 'eu' },
-        field_context: { region: 'guessing' },
-      }),
+      body: JSON.stringify({ ticket: created.body.ticket, values: { host: 'db-4', region: 'eu' }, field_context: { region: 'guessing' } }),
     })
-    const updated = await json(base, `/api/asks/${created.body.ticket}/update`, {
+    const updated = await json(base, '/api/asks/' + created.body.ticket + '/update', {
       method: 'POST',
       body: JSON.stringify({ remove_fields: ['region'] }),
     })
-    assert.deepEqual(updated.body.ask.fields.map((field) => field.name), ['host'])
-    assert.equal(updated.body.ask.draft.host, 'db-4')
-    assert.equal(updated.body.ask.draft.region, undefined)
-    assert.equal(updated.body.ask.field_context.region, undefined)
+    assert.equal(updated.response.status, 400)
+    assert.equal(updated.body.path, 'fields')
+    const after = await json(base, '/api/asks/' + created.body.ticket)
+    assert.deepEqual(after.body.fields.map((field) => field.name), ['host', 'region'])
+    assert.equal(after.body.draft.region, 'eu', 'the draft stays with the question it belongs to')
+    assert.equal(after.body.field_context.region, 'guessing', 'and so does its note')
   })
 
-  await t.test('a same-named add revises that question in place', async () => {
+    await t.test('a same-named add revises that question in place', async () => {
+    // Before C4 this asserted that a same-named add_fields REWORDED a question.
+    // Both shapes are refused now; the existing question keeps its label.
     const created = await file(base, [textField('host'), textField('region')])
-    const updated = await json(base, `/api/asks/${created.body.ticket}/update`, {
-      method: 'POST',
-      body: JSON.stringify({
-        add_fields: [{ name: 'host', type: 'text', label: 'Which host, by name?' }],
-      }),
-    })
-    assert.deepEqual(updated.body.ask.fields.map((field) => field.name), ['host', 'region'])
-    assert.equal(updated.body.ask.fields[0].label, 'Which host, by name?')
+    const before = created.body.fields[0].label
+    for (const body of [
+      { add_fields: [{ name: 'host', type: 'text', label: 'Which host, by name?' }] },
+      { replace_fields: [{ name: 'host', type: 'text', label: 'Which host, by name?' }] },
+    ]) {
+      const updated = await json(base, '/api/asks/' + created.body.ticket + '/update', { method: 'POST', body: JSON.stringify(body) })
+      assert.equal(updated.response.status, 400)
+      assert.equal(updated.body.path, 'fields')
+    }
+    const after = await json(base, '/api/asks/' + created.body.ticket)
+    assert.equal(after.body.fields[0].label, before, 'the question keeps the label it was asked with')
   })
 
-  await t.test('holds the update to the same schema a fresh ask obeys', async () => {
+    await t.test('holds the update to the same schema a fresh ask obeys', async () => {
+    // Before C4 this asserted that a field update obeyed the create schema. The
+    // rule is stronger now: NO field may enter through update, even a well-formed
+    // one, so this pins "no field may enter", not "invalid fields are rejected".
     const created = await file(base, [textField('host')])
-
-    const empty = await json(base, `/api/asks/${created.body.ticket}/update`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    })
+    const empty = await json(base, '/api/asks/' + created.body.ticket + '/update', { method: 'POST', body: JSON.stringify({}) })
     assert.equal(empty.response.status, 400)
-
-    const gone = await json(base, `/api/asks/${created.body.ticket}/update`, {
+    const wellFormed = await json(base, '/api/asks/' + created.body.ticket + '/update', {
       method: 'POST',
-      body: JSON.stringify({ remove_fields: ['nope'] }),
+      body: JSON.stringify({ add_fields: [{ name: 'region', type: 'text', label: 'Region' }] }),
     })
-    assert.equal(gone.response.status, 400)
-
-    const noFields = await json(base, `/api/asks/${created.body.ticket}/update`, {
+    assert.equal(wellFormed.response.status, 400)
+    assert.equal(wellFormed.body.path, 'fields')
+    const allChoices = await json(base, '/api/asks/' + created.body.ticket + '/update', {
       method: 'POST',
-      body: JSON.stringify({ remove_fields: ['host'] }),
-    })
-    assert.equal(noFields.response.status, 400)
-    assert.match(noFields.body.error, /at least one field/)
-
-    // A blocker made entirely of choices is rejected on create; an update must
-    // not be the way round it.
-    const allChoices = await json(base, `/api/asks/${created.body.ticket}/update`, {
-      method: 'POST',
-      body: JSON.stringify({
-        replace_fields: [
-          { name: 'pick', type: 'choice', label: 'pick', choices: ['a', 'b'] },
-        ],
-      }),
+      body: JSON.stringify({ replace_fields: [{ name: 'pick', type: 'choice', label: 'pick', choices: ['a', 'b'] }] }),
     })
     assert.equal(allChoices.response.status, 400)
+    assert.equal(allChoices.body.path, 'fields')
+    const after = await json(base, '/api/asks/' + created.body.ticket)
+    assert.deepEqual(after.body.fields.map((field) => field.name), ['host'], 'the field list never changed')
   })
 
-  await t.test('refuses to revise an ask the human already answered', async () => {
+    await t.test('refuses to revise an ask the human already answered', async () => {
+    // Before C4 this asserted ASK_NOT_OPEN for an add_fields update on an
+    // answered ask. Field edits are now refused BEFORE the open-state check, so
+    // the refusal must be the field-edit removal: asserting ASK_NOT_OPEN here
+    // would quietly reintroduce the answered-state rule as the reason.
     const created = await file(base, [textField('host')])
-    await json(base, `/api/asks/${created.body.ticket}/answer`, {
+    await json(base, '/api/asks/' + created.body.ticket + '/answer', {
       method: 'POST',
       body: JSON.stringify({ values: { host: 'db-5' } }),
     })
-    const updated = await json(base, `/api/asks/${created.body.ticket}/update`, {
+    const updated = await json(base, '/api/asks/' + created.body.ticket + '/update', {
       method: 'POST',
       body: JSON.stringify({ add_fields: [textField('region')] }),
     })
-    assert.equal(updated.response.status, 409)
-    assert.equal(updated.body.code, 'ASK_NOT_OPEN')
+    assert.equal(updated.response.status, 400)
+    assert.equal(updated.body.path, 'fields')
+    assert.match(updated.body.error, /removed in C4/)
+    assert.notEqual(updated.body.code, 'ASK_NOT_OPEN', 'the reason is the field-edit removal, not the answered state')
   })
 
-  await t.test('reports this agent’s open asks alongside its answered ones', async () => {
+    await t.test('reports this agent’s open asks alongside its answered ones', async () => {
     const created = await file(base, [textField('host')])
     await json(base, '/api/draft', {
       method: 'POST',

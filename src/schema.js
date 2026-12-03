@@ -591,7 +591,7 @@ function validateAskFirst(raw) {
   // choices. Free text, secrets, confirms and pastes are all legitimate
   // blockers. An earlier, tighter rule demanded a secret/confirm/paste and
   // wrongly rejected "what is your staging hostname", which is a real blocker.
-  if (purpose === 'blocker' && fields.every((f) => f.type === 'choice')) {
+  if (purpose === 'blocker' && fields.length > 0 && fields.every((f) => f.type === 'choice')) {
     throw new ValidationError(
       'a blocker cannot be only choices — if you enumerated the options you can recommend one. ' +
         'Set purpose "decision" and give every field a recommendation.',
