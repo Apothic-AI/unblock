@@ -765,7 +765,9 @@ async function answerAsk(ticket, values, reply, fieldContext, fieldBounce, revis
     const ask = store.get(ticket)
     if (!ask) return null
     if (answeredVia?.startsWith('admin:')) {
-      if (ask.fields.some((field) => ['secret', 'paste'].includes(field.type) && Object.hasOwn(values, field.name))) {
+      // An ask-level secret is the same rule without a field to name it:
+      // Admin/relay never submits a value that the ask marks sensitive.
+      if (ask.secret || ask.fields.some((field) => ['secret', 'paste'].includes(field.type) && Object.hasOwn(values, field.name))) {
         const error = new Error('Admin cannot submit secret or paste values'); error.code = 'RELAY_NO_SECRETS'; error.status = 400; throw error
       }
       if (ask.status !== 'open') { const error = new Error('Ask is not open'); error.code = 'ASK_NOT_OPEN'; error.status = 409; throw error }
@@ -804,6 +806,20 @@ async function answerAsk(ticket, values, reply, fieldContext, fieldBounce, revis
             throw error
           }
           records.push([field.name, record])
+        }
+      }
+      if (ask.secret) {
+        // The ask is the unit of secrecy: every posted value is stored the way
+        // a field secret was, as a reference in the secret store, never as the
+        // value in SQLite. The retirement sweep keys on the answer rows'
+        // is_ref/record.store, so it sees these without knowing field types.
+        for (const [name, value] of Object.entries(values || {})) {
+          if (value === undefined || value === null) continue
+          const textValue = typeof value === 'string' ? value : JSON.stringify(value)
+          if (textValue === '') continue
+          const record = await secretStore.put({ name, value: textValue, ticket: ask.ticket })
+          if (!record?.ref) { const error = new Error('secret storage returned no reference'); error.status = 502; throw error }
+          records.push([name, record])
         }
       }
       const { safe, refs } = safeSecretAnswer(ask, values || {}, records)

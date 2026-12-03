@@ -647,8 +647,15 @@ function validateAskFirst(raw) {
     typeof ref !== 'string' || !(/^(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(pull|issues)\/\d+|scope:[a-z0-9][a-z0-9-]{0,63}#T\d{1,4})$/.test(ref))))) {
     throw new ValidationError('must contain at most 5 PR, issue or scope comment references', 'closes_on')
   }
+  if (raw.secret !== undefined && typeof raw.secret !== 'boolean') {
+    throw new ValidationError('must be true or false', 'secret')
+  }
   return {
     closes_on: closes_on?.length ? closes_on : undefined,
+    // An ask-level property, not a field type: set when the ask is filed, it
+    // decides masking and storage for the whole answer. Nothing infers it
+    // from a name or from the question text.
+    secret: raw.secret === true,
     kind,
     purpose,
     html: isPageAsk ? raw.html : undefined,

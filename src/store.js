@@ -239,7 +239,7 @@ export class Store {
     // draft_updated_at cannot tell it — that one only moves when the human types.
     this.#addColumn('asks', 'updated_at', 'INTEGER')
     for (const [name, type] of [['plan_json', 'TEXT'], ['spend_json', 'TEXT'], ['message_json', 'TEXT'],
-      ['consent_blocked_by', 'TEXT'], ['receipt_json', 'TEXT'], ['revision', 'INTEGER NOT NULL DEFAULT 1']]) this.#addColumn('asks', name, type)
+      ['consent_blocked_by', 'TEXT'], ['receipt_json', 'TEXT'], ['revision', 'INTEGER NOT NULL DEFAULT 1'], ['secret', 'INTEGER NOT NULL DEFAULT 0']]) this.#addColumn('asks', name, type)
     for (const [name, type] of [['summary', 'TEXT'], ['minutes', 'INTEGER'], ['after', 'TEXT'],
       ['blocks_json', "TEXT NOT NULL DEFAULT '[]'"], ['permission_json', 'TEXT']]) this.#addColumn('asks', name, type)
     // A page ask's whole UI, written by the agent that filed it. NULL for every
@@ -474,6 +474,7 @@ export class Store {
       )
 
     this.#db.prepare('UPDATE asks SET closes_on_json = ? WHERE id = ?').run(body.closes_on ? JSON.stringify(body.closes_on) : null, id)
+    if (body.secret) this.#db.prepare('UPDATE asks SET secret = 1 WHERE id = ?').run(id)
     return this.get(id)
   }
 
@@ -585,6 +586,7 @@ export class Store {
       })(),
       receipt: row.receipt_json ? JSON.parse(row.receipt_json) : undefined,
       revision: row.revision ?? 1,
+      secret: row.secret === 1,
       answered_via: this.#db.prepare('SELECT answered_via FROM answers WHERE ask_id = ? LIMIT 1').get(row.id)?.answered_via ?? undefined,
       origin: JSON.parse(row.origin_json),
       note: row.note ?? undefined,

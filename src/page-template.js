@@ -17,7 +17,7 @@ const escapeText = (value) =>
 
 export const PAGE_FILE = 'index.html'
 
-export function renderPageTemplate({ title = 'A question from your agent', why = '', ticket = '' } = {}) {
+export function renderPageTemplate({ title = 'A question from your agent', why = '', ticket = '', secret = false } = {}) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -93,7 +93,7 @@ export function renderPageTemplate({ title = 'A question from your agent', why =
 
   <form method="post" action="submit" enctype="multipart/form-data">
     <label for="answer">Your answer</label>
-    <textarea id="answer" name="answer" placeholder="Type your answer here"></textarea>
+    <textarea id="answer" name="answer" class="answer${secret ? ' secret' : ''}" autocomplete="off" spellcheck="false" placeholder="Type your answer here"></textarea>
 
     <label for="attachment">Attach a file (optional)</label>
     <input id="attachment" type="file" name="attachment">
