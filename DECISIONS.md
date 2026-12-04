@@ -607,3 +607,37 @@ append an entry after landing a change. A few lines per entry, not an essay.
   finished first every time, which makes the lane's own id the first match), so it is unproven, but
   it is a real ambiguity in a line that can now see two ids. Match the exact id, or the
   responder's, deliberately.
+
+### 2026-12-04 — The weekly-keep flake was the fixture's clock, not two sweeps racing (swarm-dm56)
+
+- **Problem:** "keep clears the weekly park and the ask stays in today's deck across sweeps" was
+  red in roughly 1 full parallel run in 2-3 and never alone. The bead's prior was that two SWEEPS
+  were racing one ask, by analogy with swarm-4qud (two responders racing one comment). That prior
+  is refuted: the test is a single top-level `test()`, and the title said "across sweeps" because
+  it calls `daemon.sweep()` in sequence, not concurrently. The recorded failing assertion is
+  `past the threshold it moves to the weekly decide-or-drop list` — the FIRST park, before `keep`
+  and before the two survival sweeps, which no sweeps can race.
+- **Cause, measured:** the fixture waited from its own `Date.now()` taken *before* the create POST,
+  but the sweep compares against `created_at`, which the DAEMON stamps. Everything between those
+  two stamps — the request, the JSON round trip, the draft -> open publish — is age to the sweeper,
+  and the margin was a fixed 50 ms against a 400 ms threshold. Instrumented over 24 concurrent
+  copies of this file, that gap measured 73 / 127 / 140 / 162 ms: past the margin, so the wait
+  ended while the ask was still younger than the threshold, the sweep parked nothing, and the park
+  assertion failed on a healthy ask. Load-dependence is the signature: ~30 ms unloaded, 150 ms+ at
+  suite load, i.e. only ever red in a full parallel run.
+- **Change:** `test/weekly-keep.test.js` waits from the daemon's own `created_at` (new
+  `pastThreshold(ask)` helper), in all four tests in the file, so the 50 ms margin means what it
+  says. No product code changed; no assertion loosened, no retry, no sleep added, no file
+  serialised, and nothing added to an expected-red list.
+- **Rejected:** waiting longer (a bigger constant hides the same missing measurement until the next
+  slower machine); making `daemon.sweep()` synchronously flush (adds a seam to production code to
+  serve a fixture); serialising the file (it cannot help — the file already runs serially, and the
+  interference was the host's event loop, not a sibling test).
+- **Tested:** same instrument before and after — 24 concurrent copies of this file, which is the
+  condition that reproduces it: **pre-fix 6/24 failed**, all six on the test this bead names;
+  **post-fix 0/24**. Full suite `node --test test/*.test.js`, five consecutive runs: see the lane
+  report; the four `dompurify` web reds plus `tui-open-page`'s `package.json` byte pin are the
+  pre-existing deterministic reds on this tree and are unrelated to this change.
+- **If reverted:** this test goes back to being red in a third of full runs. That is worse than a
+  normal flake here because the four web reds already absorb this shape as noise, which is how the
+  live-items flake survived.

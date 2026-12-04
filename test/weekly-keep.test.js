@@ -56,6 +56,19 @@ async function filed(base, ask, origin) {
   return updated.body.ask
 }
 
+// The weekly sweep measures an ask's age from the stamp the DAEMON wrote (`weeklyCandidates`
+// compares `MAX(created_at, kept_at)` inside SQLite), so a fixture that computes its wait from a
+// `Date.now()` taken before the POST is reading a different clock. The gap between the two — the
+// request, the JSON round trip, the draft -> open publish — is age as far as the sweeper is
+// concerned, and under the full suite's load it is unbounded: measured 73-162 ms per file across
+// 24 concurrent copies, against a 400 ms threshold and a 50 ms margin. When the gap exceeded the
+// margin the wait ended before the ask was old enough, the sweep parked nothing, and the park
+// assertion failed on a perfectly healthy ask (the recorded failure: "past the threshold it moves
+// to the weekly decide-or-drop list"). Wait from the daemon's stamp instead, and the margin means
+// what it says.
+const pastThreshold = (ask, marginMs = 50) =>
+  wait(Math.max(0, ask.created_at + weeklyAfterMs + marginMs - Date.now()))
+
 /** Run the real CLI against the in-process daemon and capture its text output. */
 function cliText(args, env) {
   return new Promise((resolve, reject) => {
@@ -73,14 +86,13 @@ test('keep clears the weekly park and the ask stays in today\'s deck across swee
   const daemon = await startDaemon({ port: 0 })
   const base = `http://127.0.0.1:${daemon.port}`
   try {
-    const filedAt = Date.now()
     const ask = await filed(base, decision('Rotate the exposed key'), { session_id: 's-w', pane_id: 'w5H:pWW' })
 
     // Young ask: the sweeper leaves it alone.
     await daemon.sweep()
     assert.equal((await json(base, `/api/asks/${ask.ticket}`)).body.weekly_at, undefined, 'a fresh ask is today\'s work')
 
-    await wait(Math.max(0, filedAt + weeklyAfterMs + 50 - Date.now()))
+    await pastThreshold(ask)
     await daemon.sweep()
     const parked = (await json(base, `/api/asks/${ask.ticket}`)).body
     assert.ok(parked.weekly_at, 'past the threshold it moves to the weekly decide-or-drop list')
@@ -113,11 +125,10 @@ test('an ask that is only set aside is not also parked on the weekly list', asyn
   const daemon = await startDaemon({ port: 0 })
   const base = `http://127.0.0.1:${daemon.port}`
   try {
-    const filedAt = Date.now()
     const ask = await filed(base, decision('Name the staging host'), { session_id: 's-a', pane_id: 'w5H:pAA' })
     await json(base, `/api/asks/${ask.ticket}/aside`, { method: 'POST', body: JSON.stringify({ reason: 'next week' }) })
 
-    await wait(Math.max(0, filedAt + weeklyAfterMs + 50 - Date.now()))
+    await pastThreshold(ask)
     await daemon.sweep()
     const after = (await json(base, `/api/asks/${ask.ticket}`)).body
     assert.equal(after.weekly_at, undefined, 'one hidden state at a time; set-aside is already out of today')
@@ -132,9 +143,8 @@ test('the CLI names the weekly band instead of reporting an empty queue', async 
   const base = `http://127.0.0.1:${daemon.port}`
   const env = { UNBLOCK_PORT: String(daemon.port), UNBLOCK_STATE_DIR: stateDir, UNBLOCK_AUTH: authSecret }
   try {
-    const filedAt = Date.now()
     const ask = await filed(base, decision('Rotate the printed provider keys'), { session_id: 's-l', pane_id: 'w5H:pLL' })
-    await wait(Math.max(0, filedAt + weeklyAfterMs + 50 - Date.now()))
+    await pastThreshold(ask)
     await daemon.sweep()
     assert.ok((await json(base, `/api/asks/${ask.ticket}`)).body.weekly_at)
 
@@ -153,7 +163,7 @@ test('the CLI names the weekly band instead of reporting an empty queue', async 
 
     // A ticket also says why it is out of today.
     const copy = await filed(base, decision('Pick the release channel'), { session_id: 's-l', pane_id: 'w5H:pLL' })
-    await wait(Math.max(0, Date.now() + weeklyAfterMs + 50 - Date.now()))
+    await pastThreshold(copy)
     await daemon.sweep()
     const stale = await json(base, `/api/asks/${copy.ticket}`)
     if (stale.body.weekly_at) {
@@ -169,9 +179,8 @@ test('queue state reports the weekly count so watchers cannot read it as clear',
   const daemon = await startDaemon({ port: 0 })
   const base = `http://127.0.0.1:${daemon.port}`
   try {
-    const filedAt = Date.now()
-    await filed(base, decision('Decide the run cost cap'), { session_id: 's-q', pane_id: 'w5H:pQQ' })
-    await wait(Math.max(0, filedAt + weeklyAfterMs + 50 - Date.now()))
+    const filedAsk = await filed(base, decision('Decide the run cost cap'), { session_id: 's-q', pane_id: 'w5H:pQQ' })
+    await pastThreshold(filedAsk)
     await daemon.sweep()
     // The SSE queue event is what every watcher and the statusline consume.
     const controller = new AbortController()
