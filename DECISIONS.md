@@ -550,3 +550,60 @@ append an entry after landing a change. A few lines per entry, not an essay.
 - **If reverted:** the suite counts 502 tests again, the floor refuses the run, and every retired
   fixture comes back red — with 105 failures whose cause is a creation rule that is not going away,
   so the suite would train its readers to ignore the field-ask reds.
+
+### 2026-12-04 — The live-items flake was two responders on one comment, and the test owned only one (swarm-4qud)
+
+- **Problem:** `test/live-items.test.js` "a lane shows what it is doing, streams its reply from
+  stdin, and a finished item never moves back" failed in roughly half of full parallel runs and
+  never alone. Recorded previously as an unexplained "live-items flake" to be expected and ignored.
+- **The mechanism, measured:** a plain scope answers through the responder by default
+  (`kindOf` → `scope` → `answerer: true`), so the ask in that test opened TWO item chains on T1:
+  `T1@<at>@Responder` (the responder answerer, via `UNBLOCK_ANSWERER_BIN`) and `T1@<at>@w5H:pQA`
+  (the lane). Both are correct. `sequences` from one trace (ms since ask): lane `done` at 1936,
+  responder `done` at 2010. The test waits only for *a* `done`, then does `checkForward`, the chain
+  walk and a GET, then snapshots `live.items('T1').length` and re-checks it 400 ms later for the
+  late-typing no-op. If the responder's `done` lands in that gap the test passes; if it lands after
+  the snapshot the count moves and the run fails. That gap is a few ms of assertion work, which is
+  why it is a coin toss under load. Reproduced under 8 concurrent copies of the file: 11 of 40
+  failures, all `no item event after done / 15 !== 14`. Not reproduced by three consecutive
+  full-suite runs taken immediately before the fix — which is exactly the shape the bead reports:
+  the red appears when the machine is loaded and hides when it is not, so a green run proves nothing
+  and a red run teaches people to ignore the file.
+- **Change:** `answerer: 'off'` on that test's scope, with the reason and the measurement in a
+  comment. Also removed the dead `const before = ...` that looked like it took part in the count
+  check. No assertion was deleted, weakened or retargeted, and no retry, sleep or serialisation was
+  added.
+- **Why this approach:** the shared resource is the thread, and the test did not own it — three
+  assertions there read `live.items('T1')` as if the lane were its only writer (the last item's
+  `doing`, the last item's text, the count). `answerer: 'off'` is the daemon's own documented seam
+  for exactly this and is already the established fixture in the sibling file
+  (`live-items-fail.test.js` has `const laneOnly = (scope) => ({ ...scope, answerer: 'off' })`, and
+  `scope-images`/`scope-react`/`scope-read-by` carry the same line with the same reason).
+  Rejected: scoping the count to the lane's item id (that is a weaker assertion, and it would stop
+  noticing that a late typing created a second item, which is the thing being asserted); waiting for
+  quiescence before the snapshot (a retry in disguise); serialising the file (`node --test` never
+  ran it concurrently with itself — the interference was in the test, not the runner). A side
+  benefit, not the motivation: with one writer, the growth assertion can no longer be satisfied by
+  the responder's chain instead of the lane's.
+- **Tested:** the fix is verified against the condition that produced the failure, not against a
+  single green run. `node --test test/live-items.test.js`, 8 concurrent copies x 5 rounds: before
+  29/40 passed, 11/40 failed (all on the count assertion); after **40/40 pass**. The same stress on
+  the unchanged file re-ran 2 tests per copy, so nothing was dropped by a filter. Full suite, three
+  consecutive runs (509 tests, 3 before the fix and 3 after): 5/6/5 failures before and the same
+  four deterministic reds after, all `dompurify`/fence plus `package.json still declares no runtime
+  dependency` — no live-items red in any of the six. `npm run test:floor` is unchanged at FLOOR 502
+  (no test was added or removed). The two-chain claim was cross-checked with a standalone probe that
+  logs every SSE item event and its arrival time: 24/24 runs at 8-way parallelism produced two
+  chains on T1, both ending `done`, with the responder's `done` always last.
+- **If reverted:** the suite's live-items result becomes a coin toss under load again, and the
+  rational response to a red — ignore it, it is probably the flake — is exactly how a real red in
+  that file gets ignored later.
+- **Found while investigating, NOT fixed here (needs its own decision):** the reply path picks the
+  item to finish with a prefix match, `liveItems.list(slug).find(item => item.id.startsWith(
+  \`${thread.id}@${to}\`))` (`src/scope.js`, the `!human && verb === 'reply'` block). With two
+  responders on one comment that returns whichever id is first in Map order, so a lane's terminal
+  `done` can be applied to the other responder's already-terminal item and be dropped by the
+  `terminal(previous)` guard in `liveItems.upsert`. It did not fire in 24 traced runs (the lane
+  finished first every time, which makes the lane's own id the first match), so it is unproven, but
+  it is a real ambiguity in a line that can now see two ids. Match the exact id, or the
+  responder's, deliberately.

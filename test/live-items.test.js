@@ -150,7 +150,18 @@ test('an explainer answer streams as one live item: thinking with what it reads,
 
 test('a lane shows what it is doing, streams its reply from stdin, and a finished item never moves back', async () => {
   const slug = 'live-lane'
-  const t = await boot({ version: 2, slug, title: 'Rooms', pane: 'w5H:pQA', revision: 1, updated_at: at, doc: { sections }, threads: [] })
+  // answerer: 'off' is load-bearing, not decoration (swarm-4qud). A plain scope answers through the
+  // responder by default, and that responder opens its OWN item on the same comment: two writers on
+  // T1. Three assertions here read `live.items('T1')` as if the lane were its only writer — the
+  // `doing` of the last item, the last item's text, and the item count around the late typing. The
+  // count is the one that reliably collides: it is snapshotted and re-checked 400 ms later, so the
+  // responder's `done` landing in that window failed the run with `no item event after done /
+  // 15 !== 14` in 11 of 40 runs at 8 concurrent copies of this file, while the same file passed on
+  // the three full-suite runs taken just before (a coin toss looks like that). That is interference
+  // between two independently-correct chains, not a defect in either, and the fix is to give this
+  // test the thread to itself. Measured in one trace: with the responder on, the lane's `done`
+  // arrives ~1.94 s after the ask and the responder's ~2.01 s.
+  const t = await boot({ version: 2, answerer: 'off', slug, title: 'Rooms', pane: 'w5H:pQA', revision: 1, updated_at: at, doc: { sections }, threads: [] })
   const live = record(t.h.port, `/api/scope/${slug}/events`)
   const env = { ...process.env, UNBLOCK_PORT: String(t.h.port) }
   const cli = (args, input) => new Promise((resolve) => {
@@ -175,7 +186,6 @@ test('a lane shows what it is doing, streams its reply from stdin, and a finishe
     const human403 = await t.h.request(`/api/scope/${slug}/threads/T1/typing`, { method: 'POST', headers: human, body: { doing: 'spoof' } })
     assert.equal(human403.status, 403, 'only lanes post typing')
 
-    const before = live.items('T1').length
     const streamed = await cli(['scope', 'reply', slug, 'T1', '--stream'], (stdin) => {
       let i = 0
       const tick = () => { if (i < CHUNKS.length) { stdin.write(CHUNKS[i++]); setTimeout(tick, 300) } else stdin.end() }
@@ -189,10 +199,11 @@ test('a lane shows what it is doing, streams its reply from stdin, and a finishe
     // thread, and a later, shorter text can never be a prefix of an earlier, longer one —
     // so an unscoped collection fails the growth check no matter how correctly the reply
     // streamed. Scoping it is what makes the assertion mean "this reply grew".
-    // One reply, one chain. A message may be answered by more than one responder — the lane
-    // streaming here and the explainer answering the same comment — and each now owns its own
-    // item id. Collecting across ids interleaves two independently-correct chains and fails
-    // on the boundary between them, so group by id and assert on the chain that ends at FINAL.
+    // One reply, one chain: an item belongs to the responder that streamed it, so the sample is
+    // grouped by id and the growth is asserted on the chain that ends at FINAL. This scope is
+    // single-writer (answerer: 'off' above) and the group is therefore the lane's alone; the
+    // grouping stays because the property is per item, not per thread — a second responder
+    // answering the same comment must not be able to satisfy, or fail, this assertion.
     const chains = new Map()
     for (const i of items) {
       if (i.status !== 'streaming' || !FINAL.startsWith(i.text)) continue
@@ -207,6 +218,9 @@ test('a lane shows what it is doing, streams its reply from stdin, and a finishe
     const thread = (await t.get()).scope.threads[0]
     assert.equal(thread.messages.filter((m) => m.from === 'agent').at(-1)?.text, FINAL, 'the full reply lands in the comment')
 
+    // Safe to count only because the answerer is off: nothing else on T1 can emit between the
+    // snapshot and the re-check. The subject is the late typing, which must be a no-op on a
+    // finished item — not the quiescence of some other responder.
     const count = live.items('T1').length
     const late = await cli(['scope', 'typing', slug, 'T1', '--doing', 'too late'])
     assert.equal(late.status, 0, 'a late typing call is accepted and ignored')
