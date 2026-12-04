@@ -138,9 +138,14 @@ browser that will never appear must not throw into it. On Linux with neither `DI
 nor `WAYLAND_DISPLAY` nothing is spawned at all — there is no session to open into, and
 the reason becomes the footer's answer instead of a command that is certain to fail.
 
-### herdr's switch: `terminal.kitty_graphics`
+### herdr's switch: `kitty_graphics`
 
-herdr's own config key is the switch, in the `[terminal]` table:
+herdr 0.9.5 resolves the switch in this order (`Config::kitty_graphics_enabled`,
+`src/config.rs`):
+
+1. `[terminal] kitty_graphics` — the stable key, and the one to write;
+2. `[experimental] kitty_graphics` — a **deprecated compatibility key that is still read**;
+3. otherwise the default, **enabled**.
 
 ```toml
 [terminal]
@@ -156,15 +161,33 @@ kitty_graphics = true
   herdr 0.9.5.)
 - **It is read once at startup.** herdr logs
   `terminal.kitty_graphics changes require restarting Herdr; kept current setting` — editing
-  the file does not take effect in a running server.
-- **Only `[terminal]` counts.** This machine's live config has `kitty_graphics = true` under
-  `[experimental]`, where herdr does not read it (checked 2026-11-27, herdr 0.9.5): the
-  effective state there is *unset*, not *true*. If you want herdr to honour it, move the line
-  into `[terminal]` and restart herdr.
+  the file does not take effect in a running server. The message names the stable key even
+  when the `[experimental]` compatibility key supplied the change, because it reports the
+  resolved value, not the line you edited.
+- **`[terminal]` wins when both are set**, wherever each appears in the file: `[terminal]`
+  true + `[experimental]` false is enabled. Prefer `[terminal]` anyway — the
+  `[experimental]` form is documented by herdr as deprecated, so it is the one that can
+  disappear.
+- **The `[experimental]` key is `kitty_graphics` too**, and only that table and
+  `[terminal]` supply it: a `kitty_graphics` under any other header is not the switch.
 
-`plugin/open-page.js` reads that key (`kittyGraphicsSwitch`) — as a scanner, not a TOML
-parser: it tracks `[table]` headers and `key = bool` pairs, so a key under the wrong header
-cannot be mistaken for the switch.
+`plugin/open-page.js` reads the key (`kittyGraphicsSwitch`) with herdr's resolution and
+precedence — as a scanner, not a TOML parser: it tracks `[table]` headers and `key = bool`
+pairs, so a key under an unrelated header cannot be mistaken for the switch.
+
+**Correction, 2026-12-04.** This section used to say "Only `[terminal]` counts … herdr does
+not read `[experimental]`", and the scanner ignored that table to match. That was wrong for
+herdr 0.9.5 (and the live config it was written about has `[experimental] kitty_graphics =
+true`, which herdr *does* honour). Measured against the installed 0.9.5 binary with
+`herdr config check` on a temporary `XDG_CONFIG_HOME`: `[experimental] kitty_graphics = "yes"`
+fails with `invalid type: string "yes", expected a boolean`, while an unknown key in the same
+table is only `unknown config key …; ignoring key` — so the field is declared and parsed.
+herdr's shipped config reference lists `experimental.kitty_graphics` as "Deprecated
+compatibility key for terminal.kitty_graphics … terminal.kitty_graphics takes precedence",
+and its reload path treats an invalid `[experimental]` section as invalidating the graphics
+decision when only that key supplies it (`src/app/mod.rs`). The live value being `true`
+looks like it "does nothing" because `true` is also the default; the setting is honoured,
+it just agrees with it.
 
 ### What the key means now
 
@@ -277,7 +300,8 @@ half-block render is never left beside the queue.
   link`, so the footer is still an answer;
 - `package.json` declares no runtime dependency **and its bytes are unchanged** (sha256 pin);
 - plus unit tests for the resolution order, the shell quoting, the module-entry derivation,
-  the `[terminal] kitty_graphics` scanner, the browser-opener order (override, `xdg-open`,
+  the `kitty_graphics` scanner (`[terminal]`, the `[experimental]` compatibility key, and
+  which wins), the browser-opener order (override, `xdg-open`,
   `open`, `gio open`, no-display, missing binary, spawn failure), and the pane failure paths
   (split refused, no pane id, command refused → pane closed).
 

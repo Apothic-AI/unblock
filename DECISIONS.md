@@ -641,3 +641,41 @@ append an entry after landing a change. A few lines per entry, not an essay.
 - **If reverted:** this test goes back to being red in a third of full runs. That is worse than a
   normal flake here because the four web reds already absorb this shape as noise, which is how the
   live-items flake survived.
+
+### 2026-12-04 — `[experimental] kitty_graphics` is read by herdr; the scanner said otherwise
+
+- **Problem:** `kittyGraphicsSwitch` accepted `kitty_graphics` only under `[terminal]`, and
+  `docs/tui-open-page.md` stated "Only `[terminal]` counts … herdr does not read
+  `[experimental]`" (written 2026-11-27 against herdr 0.9.5). Both were wrong: herdr reads
+  `[experimental] kitty_graphics` as a deprecated compatibility key. The live config was
+  evidence only of a misreading — it sets `[experimental] kitty_graphics = true`, and `true`
+  is also the default, so an honoured setting looked like an ignored one.
+- **Change:** the scanner now mirrors herdr's resolution — `[terminal]` first, then
+  `[experimental]`, else unset — returns which table supplied the value, and the veto reason
+  names it (noting the deprecated key when that is the source). The doc section is rewritten
+  and keeps a dated correction rather than a silent rewrite. Tests cover both tables, both
+  precedence orders, comments, and unrelated/nested tables; one test drives `kittyGraphics()`
+  end to end so a documented placement is shown to take effect.
+- **Why this approach:** herdr's code is right, so nothing in herdr was touched, and the
+  operator's live line was not "fixed" by moving it: moving `true` from a deprecated key to
+  the stable one changes no observable behaviour (both resolve enabled) and needs a herdr
+  restart that is not this lane's to make. Rejected: deleting the legacy branch on the theory
+  that a deprecated key is dead (it is live in 0.9.5 — see Tested), and hard-coding herdr's
+  version into a condition (the rule is a code path, not a version).
+- **Tested:** measured against the installed `herdr 0.9.5`. `herdr config check` on a
+  temporary `XDG_CONFIG_HOME`: `[experimental] kitty_graphics = "yes"` → `invalid type:
+  string "yes", expected a boolean`; `[experimental] this_key_does_not_exist = "yes"` →
+  `unknown config key experimental.this_key_does_not_exist; ignoring key`; `[experimental]
+  kitty_graphics = false` → `config: ok` (exit 0). Corroborated by `src/config.rs`
+  `kitty_graphics_enabled` (`terminal.or(experimental).unwrap_or(true)`), herdr's shipped
+  `config-reference.json` ("Deprecated compatibility key … terminal takes precedence"), and
+  `src/app/mod.rs`'s reload path, which invalidates the graphics decision on an invalid
+  `[experimental]` section when only that key supplies the value. Mutation check: the two new
+  tests are red against HEAD's scanner (`not ok 4`, `not ok 5`) and green with the fix —
+  `node --test test/tui-open-page.test.js`: 20 tests, 19 pass, 1 fail, the failure being the
+  pre-existing `package.json` sha256 pin that is already red at HEAD and names no path this
+  change edits.
+- **If reverted:** a `[experimental] kitty_graphics = false` would be reported as "cannot
+  tell", so a failed page would blame the outer terminal when herdr is the thing refusing to
+  forward images — the one direction this helper exists to get right.
+

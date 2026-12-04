@@ -140,13 +140,27 @@ export function herdrConfigFiles({ env = process.env, home = homedir() } = {}) {
 }
 
 /**
- * `terminal.kitty_graphics` out of herdr's TOML.
+ * `kitty_graphics` out of herdr's TOML, resolved the way herdr resolves it.
  *
- * Deliberately a scanner, not a TOML parser: the value is one boolean in one
- * table, the plugin has no dependencies, and a scanner that only understands
- * `[table]` headers and `key = bool` cannot be tricked into inventing a value.
- * The table matters — a key written under another header is not herdr's switch,
- * and the live config on the author's machine proves how easy that is to do.
+ * herdr 0.9.5 (`Config::kitty_graphics_enabled`, src/config.rs):
+ *
+ *     self.terminal.kitty_graphics          // stable key, wins
+ *         .or(self.experimental.kitty_graphics)  // deprecated compat key
+ *         .unwrap_or(true)                  // default: enabled
+ *
+ * So `[experimental] kitty_graphics` is still a statement herdr honours — it is
+ * a deprecated compatibility key, not an ignored one (`ExperimentalConfig`'s own
+ * field comment says so, and herdr's shipped config reference lists it under
+ * that description). `[terminal]` takes precedence when both are set, wherever
+ * each appears in the file.
+ *
+ * Deliberately a scanner, not a TOML parser: the value is one boolean in two
+ * known tables, the plugin has no dependencies, and a scanner that only
+ * understands `[table]` headers and `key = bool` cannot be tricked into
+ * inventing a value. A key under any other header is not herdr's switch.
+ *
+ * Returns `{ value, file, section }`; `section` names the table that supplied
+ * the value ("terminal" or "experimental") so a reason can say which one.
  */
 export function kittyGraphicsSwitch(files, { read = readFileSync } = {}) {
   for (const file of files) {
@@ -157,6 +171,8 @@ export function kittyGraphicsSwitch(files, { read = readFileSync } = {}) {
       continue
     }
     let table = ''
+    let stable
+    let compat
     for (const raw of String(text).split('\n')) {
       const line = raw.replace(/#.*$/, '').trim()
       if (!line) continue
@@ -166,12 +182,15 @@ export function kittyGraphicsSwitch(files, { read = readFileSync } = {}) {
         continue
       }
       const pair = /^([A-Za-z0-9_.-]+)\s*=\s*(true|false)$/i.exec(line)
-      if (pair && table === 'terminal' && pair[1].toLowerCase() === 'kitty_graphics') {
-        return { value: pair[2].toLowerCase() === 'true', file }
-      }
+      if (!pair || pair[1].toLowerCase() !== 'kitty_graphics') continue
+      const value = pair[2].toLowerCase() === 'true'
+      if (table === 'terminal' && stable === undefined) stable = value
+      else if (table === 'experimental' && compat === undefined) compat = value
     }
+    if (stable !== undefined) return { value: stable, file, section: 'terminal' }
+    if (compat !== undefined) return { value: compat, file, section: 'experimental' }
   }
-  return { value: undefined, file: undefined }
+  return { value: undefined, file: undefined, section: undefined }
 }
 
 /**
@@ -199,8 +218,10 @@ const GRAPHICS_MARKERS = [
  *
  * Evidence, in order:
  *   $UNBLOCK_KITTY_GRAPHICS=1|0   an explicit statement from the operator
- *   herdr `terminal.kitty_graphics = false`   herdr will not forward images,
- *                                 whatever the outer terminal can do → NO
+ *   herdr `kitty_graphics = false`   herdr will not forward images, whatever
+ *                                 the outer terminal can do → NO (stable
+ *                                 `[terminal]` first, deprecated
+ *                                 `[experimental]` compatibility key second)
  *   a kitty-graphics terminal marker in the environment → YES
  *   anything else → NO, with the reason ("cannot tell")
  *
@@ -220,7 +241,10 @@ export function kittyGraphics({ env = process.env, files } = {}) {
   }
   const config = kittyGraphicsSwitch(files ?? herdrConfigFiles({ env }))
   if (config.value === false) {
-    return { supported: false, reason: `herdr terminal.kitty_graphics = false (${config.file})` }
+    const where = config.section === 'experimental'
+      ? `experimental.kitty_graphics = false (deprecated key; ${config.file})`
+      : `terminal.kitty_graphics = false (${config.file})`
+    return { supported: false, reason: `herdr ${where}` }
   }
   // TERM is the last mark of a kitty-graphics terminal that does not export one
   // of the variables above (xterm-kitty, and kits that keep the name).

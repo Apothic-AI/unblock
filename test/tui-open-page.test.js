@@ -114,20 +114,40 @@ test('the module entry is read from the install the binary belongs to', () => {
   assert.equal(pixelModuleEntry(undefined), undefined)
 })
 
-test('herdr terminal.kitty_graphics is the switch, and only under [terminal]', () => {
+test('herdr kitty_graphics: [terminal] wins, [experimental] is a live compat key', () => {
   const one = (text) => {
     const file = join(dir(), 'config.toml')
     writeFileSync(file, text)
     return kittyGraphicsSwitch([file])
   }
+  // The documented placement.
   assert.equal(one('[terminal]\nkitty_graphics = false\n').value, false)
   assert.equal(one('[terminal]\nkitty_graphics = true\n').value, true)
+  assert.equal(one('[terminal]\nkitty_graphics = false\n').section, 'terminal')
+  // herdr 0.9.5's deprecated compatibility key. Measured against the installed
+  // binary: 'kitty_graphics = "yes"' under [experimental] is "invalid type:
+  // string, expected a boolean", while an unknown key there is "unknown config
+  // key ...; ignoring key" — so this table IS parsed into ExperimentalConfig and
+  // Config::kitty_graphics_enabled reads it. A value here is not "unset".
+  assert.equal(one('[experimental]\nkitty_graphics = false\n').value, false)
+  assert.equal(one('[experimental]\nkitty_graphics = true\n').value, true)
+  assert.equal(one('[experimental]\nkitty_graphics = false\n').section, 'experimental')
+  // [terminal] takes precedence when both are set, in either file order.
+  assert.equal(
+    one('[experimental]\nkitty_graphics = true\n[terminal]\nkitty_graphics = false\n').value,
+    false,
+  )
+  assert.equal(
+    one('[terminal]\nkitty_graphics = true\n[experimental]\nkitty_graphics = false\n').value,
+    true,
+  )
   // A commented-out line is not a setting.
   assert.equal(one('[terminal]\n# kitty_graphics = false\n').value, undefined)
-  // The live config on the author's machine writes the key under [experimental],
-  // where herdr does not read it. Unset is the honest answer there, not `true`.
-  assert.equal(one('[experimental]\nkitty_graphics = true\n').value, undefined)
-  // A key of the same name in a nested table is not the switch either.
+  assert.equal(one('[experimental]\n# kitty_graphics = false\n').value, undefined)
+  // A key of the same name in any other table is not herdr's switch.
+  assert.equal(one('[ui]\nkitty_graphics = false\n').value, undefined)
+  assert.equal(one('[terminal.extra]\nkitty_graphics = false\n').value, undefined)
+  // No file at all: unset, not false.
   assert.equal(kittyGraphicsSwitch([join(dir(), 'absent.toml')]).value, undefined)
 
   // Default location follows herdr's own XDG rule, with an explicit override
@@ -140,6 +160,35 @@ test('herdr terminal.kitty_graphics is the switch, and only under [terminal]', (
     herdrConfigFiles({ env: { HERDR_CONFIG_DIR: '/override' }, home: '/home/h' }),
     ['/override/config.toml'],
   )
+})
+
+test('a switch set in the documented place takes effect, and says which table set it', () => {
+  const configFile = (text) => {
+    const file = join(dir(), 'config.toml')
+    writeFileSync(file, text)
+    return [file]
+  }
+  const paneEnv = { TERM: 'xterm-256color', TERM_PROGRAM: 'herdr', UNBLOCK_KITTY_GRAPHICS: '' }
+
+  // The documented placement: [terminal] vetoes, and the reason says so.
+  const stable = kittyGraphics({ env: paneEnv, files: configFile('[terminal]\nkitty_graphics = false\n') })
+  assert.equal(stable.supported, false)
+  assert.match(stable.reason, /terminal\.kitty_graphics = false/)
+
+  // The deprecated compatibility table is honoured by herdr 0.9.5, so it must
+  // veto here too — and the reason must not call it the stable key.
+  const compat = kittyGraphics({ env: paneEnv, files: configFile('[experimental]\nkitty_graphics = false\n') })
+  assert.equal(compat.supported, false)
+  assert.match(compat.reason, /experimental\.kitty_graphics = false/)
+  assert.match(compat.reason, /deprecated/)
+
+  // [terminal] wins: an enabling stable key overrides a vetoing legacy one.
+  const precedence = kittyGraphics({
+    env: paneEnv,
+    files: configFile('[experimental]\nkitty_graphics = false\n[terminal]\nkitty_graphics = true\n'),
+  })
+  assert.equal(precedence.supported, false, 'true is permission, not capability')
+  assert.match(precedence.reason, /cannot tell/)
 })
 
 test('kitty graphics needs evidence; "cannot tell" is unsupported', () => {
@@ -165,6 +214,7 @@ test('kitty graphics needs evidence; "cannot tell" is unsupported', () => {
   assert.match(vetoed.reason, /kitty_graphics = false/)
   // Unset or true is permission, not capability — no marker still means no.
   assert.equal(kittyGraphics({ env: { ...paneEnv, UNBLOCK_KITTY_GRAPHICS: '' }, files: configFile('[terminal]\nkitty_graphics = true\n') }).supported, false)
+  assert.equal(kittyGraphics({ env: { ...paneEnv, UNBLOCK_KITTY_GRAPHICS: '' }, files: configFile('[experimental]\nkitty_graphics = true\n') }).supported, false)
 
   // Evidence from a terminal that implements the protocol.
   for (const env of [
