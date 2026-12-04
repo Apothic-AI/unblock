@@ -8,6 +8,7 @@ import { kindOf } from './doc-kinds.js'
 import { headingOf, sectionHash, MODEL_ALIAS } from './scope-doc.js'
 import { remoteScopeHost, scopePostCommand } from './pane-notice.js'
 import { quoteSnippet } from './scope-anchor.js'
+import { itemId } from './live-items.js'
 
 const PANE = /^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,80}$/
@@ -18,6 +19,9 @@ const ROLE = 'You answer Alex\'s margin questions about an explainer doc. Answer
 // It may rewrite the one section the comment sits on; restructures and open calls stay with the lane.
 const SCOPE_ROLE = 'You answer one of Alex\'s margin comments on a scoping doc, on behalf of the lane that owns the doc. The lane is busy; you run in parallel with it and with other responders, so answer this comment only. Reply in plain short prose: one to four sentences, no headings. Lead with the direct answer. Read the scope folder (ALEX-WORDS.md, ALEX-FEED.md, RESUME.md, facts/) when the doc alone does not settle it. Treat a comment as a reply or a question, never a decision. If the comment asks for a change to the section it sits on and you are sure what he wants, make it: after your reply, write a line `EDIT <section-id>`, then the whole new section starting with its `## Heading {#id}` line, then a line `END_EDIT`. Change only what the comment asks; keep the rest of the section word for word. Plain words, short sentences, no em dashes, no semicolons. If the comment needs a restructure, a new mock, research longer than a few reads, or a call only the lane can make, say in one sentence what the lane will do and end with one line `NEEDS_OWNER: <why>`.'
 const isScope = (scope) => kindOf(scope) === 'scope'
+// The responder name an item id is built from. One definition, used for both the upsert and the
+// mid-stream lookup, so the lookup can never drift from the id the item was written with.
+const ownerOf = (scope) => (isScope(scope) ? 'Responder' : 'Explainer')
 
 const compact = (text) => String(text ?? '').replace(/\s+/g, ' ').trim()
 const positiveInt = (value, fallback) => { const n = Number(value); return Number.isInteger(n) && n > 0 ? n : fallback }
@@ -356,7 +360,11 @@ export function createAnswerer({ readScope, writeAnswer, liveItems, stampThread 
               } catch { /* Unknown URL: keep Working. */ }
             }
             doing.text = doing.text.slice(0, 120)
-            const current = liveItems?.list(job.slug).find(value => value.id === `${job.threadId}@${job.messageAt}`)
+            // Look up our own item by the one id definition. A hand-composed `${thread}@${to}` stopped
+            // matching when an id became `itemId({thread,to,by})`; the miss made this patch
+            // `thinking`, and the rank guard then dropped it once the item was streaming — silently
+            // (swarm-pbn.18).
+            const current = liveItems?.list(job.slug).find(value => value.id === itemId({ thread: job.threadId, to: job.messageAt, by: ownerOf(scope) }))
             item({ status: current?.status ?? 'thinking', doing })
           }
         } else if (msg.type === 'result') {
@@ -396,7 +404,7 @@ export function createAnswerer({ readScope, writeAnswer, liveItems, stampThread 
     let scope = readScope(job.slug)
     let thread = scope?.threads?.find((item) => item.id === job.threadId)
     const pane = typeof scope?.pane === 'string' ? scope.pane : ''
-    const item = (patch) => liveItems?.upsert(job.slug, { thread: job.threadId, to: job.messageAt, by: isScope(scope) ? 'Responder' : 'Explainer', ...patch })
+    const item = (patch) => liveItems?.upsert(job.slug, { thread: job.threadId, to: job.messageAt, by: ownerOf(scope), ...patch })
     const patch = (outcome) => writeAnswer(job.slug, { threadId: job.threadId, at: job.messageAt, text: outcome.text, pending: false, needs_owner: outcome.needs_owner, handoff: outcome.handoff })
     const settle = async (outcome) => {
       if (stopped) return

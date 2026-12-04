@@ -758,3 +758,42 @@ append an entry after landing a change. A few lines per entry, not an essay.
   own item as `${job.threadId}@${job.messageAt}`, which no longer matches any id (it always ends
   `@Responder`/`@Explainer`). So a tool-use `doing` update mid-stream is dropped by the rank guard:
   the "Reading X" line only ever shows before the first text delta. The lookup should use `itemId()`.
+
+### 2026-12-04 — The explainer finds its own item by itemId, not a hand-composed id (swarm-pbn.18)
+
+- **Problem:** `src/explainer-answerer.js` kept its own copy of the item id,
+  `${job.threadId}@${job.messageAt}`, and used it to read the item's current status before a
+  tool-use `doing` update. Since swarm-ar8e an item id is `itemId({ thread, to, by })`
+  (`...@Explainer` for an explainer, `...@Responder` for a scope responder), so the lookup found
+  no item, the patch fell back to `thinking`, and `liveItems.upsert`'s rank guard dropped it
+  whenever the answer was already `streaming`. The "Reading X" line therefore appeared only if a
+  tool call landed before the first text delta; mid-stream it vanished with no error and no log.
+- **Change:** import `itemId` from `./live-items.js`; one module-level `ownerOf(scope)` supplies
+  `by` to both the upsert in `item()` and the mid-stream lookup. No second id format, no
+  formatted-string fallback, and the rank guard is unchanged.
+- **Why this approach:** the id already has one definition; the defect was a second copy drifting
+  from it. Rejected: re-deriving the `by` suffix inside the answerer, a fallback that tries both
+  shapes, and widening the rank guard — accepting both shapes makes the wrong id permanent.
+- **Tested:** `test/explainer-answer.test.js`, "a mid-stream tool call shows on the explainer own
+  item while it streams", runs with the responder ON (explainer kind). Its stub emits a text delta
+  and then the same `Read` tool_use four times (500–2000 ms) while the answer is still open; the
+  test asserts a `streaming` item carrying `doing.text === 'Reading reducer.ts'` whose id is
+  exactly `itemId({ thread, to, by: 'Explainer' })`, with the streamed partial as its text.
+  Pre-fix, the same test is red: `the doing line never landed on a streaming item; items were
+  [{"id":"T1@2026-12-04T21:34:51.982Z@Explainer","status":"done","doing":null,...}]` — the
+  `@Explainer` suffix in that dump is the drift the lookup missed. Post-fix it is green (773 ms).
+  Targeted run of `explainer-answer`, `live-items`, `live-items-ownership`, `live-items-fail` and
+  the two responder-edit files: 24/24 pass. One full suite after the change: 515 tests, 507 pass,
+  5 fail (the known deterministic reds), 3 skipped.
+- **Floor:** the ar8e merge left `scripts/suite-floor.mjs` with two `const FLOOR` declarations
+  (511 from swarm-rsw3 and 504 from the ar8e branch), a SyntaxError, so `npm run test:floor` could
+  not run at all. Measured on the merged tree before this test: 514 tests. With this regression
+  test: 515, so the file now declares `FLOOR = 515` once.
+- **If reverted:** a mid-stream tool call silently stops updating the live card; after the first
+  text delta the activity line freezes at its last pre-stream value (usually none), which looks
+  exactly like an answerer that never had anything to say.
+- **Same class found in the sweep, NOT fixed here** (all outside the explainer path):
+  `src/scope.js:666` (`scope typing`) hand-composes `${threadId}@${to}@${by}` instead of calling
+  `itemId()`; it works today and is the next copy that can drift. `src/scope.js:471` matches by
+  prefix (`startsWith`) deliberately — a refused reply fails every open item on the comment — and
+  says so in place. `e2e/scope-stub.mjs:84` composes `${thread}@${to}` without the `by` suffix.

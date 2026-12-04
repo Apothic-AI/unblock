@@ -35,11 +35,19 @@
  *   the floor counts tests, it does not count passes, and the four known
  *   `dompurify` web reds plus the live-items flake are expected to be red.
  *
+ * WHY 515 (2026-12-04)
+ *   The floor is a measured count, not arithmetic on a branch. At the merge of swarm-ar8e
+ *   (0ba070a49) this file held two declarations — 511 from swarm-rsw3 and 504 from the ar8e
+ *   branch — which is a SyntaxError, so `npm run test:floor` could not run at all; the duplicate
+ *   also hid that neither number was the merged tree's count. Measured on the merged tree: 514
+ *   tests (506 pass, the known reds, 3 skipped). swarm-pbn.18 adds the explainer doing-line
+ *   regression, so the floor is 515.
+ *
  * WHY 511 (2026-12-04)
  *   The two deterministic teardown fixtures in `test/scope-teardown.test.js` (swarm-rsw3) add two
  *   test blocks to the 509 the suite reported before them. A fixture that proves an ordering must
  *   be counted like any other test, or it can be dropped in a refactor and the flake returns.
-
+ *
  *   `dompurify` web reds plus `tui-open-page`'s `package.json` byte pin are
  *   expected to be red. (This line used to name "the live-items flake"; that
  *   was fixed in swarm-4qud, so it was describing a red that no longer occurs.)
@@ -49,9 +57,7 @@ import { readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
-const FLOOR = 511
-
-const FLOOR = 504
+const FLOOR = 515
 const root = fileURLToPath(new URL('..', import.meta.url))
 const files = readdirSync(join(root, 'test')).filter((name) => name.endsWith('.test.js')).sort()
 

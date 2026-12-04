@@ -13,6 +13,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { anchorInSection } from '../src/scope-doc.js'
+import { itemId } from '../src/live-items.js'
 import { human, startScopeHarness } from './scope-harness.js'
 import { cliEnv } from './helpers/lane-env.js'
 
@@ -53,6 +54,12 @@ process.stdin.on('end', () => {
   out({ type: 'system', subtype: 'init' })
   out({ type: 'stream_event', event: { type: 'message_start', message: { content: [] } } })
   out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Partial for ' + tag } } })
+  // TOOLSTEP: a tool call mid-stream, repeated so at least one lands after the 100 ms partial
+  // debounce has turned the item into streaming — the state in which the doing update used to
+  // be dropped (swarm-pbn.18). The result waits 2.5 s, so the doing line is observable.
+  if (prompt.slice(prompt.lastIndexOf(tag)).includes('TOOLSTEP')) {
+    for (const delay of [500, 1000, 1500, 2000]) setTimeout(() => out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu-' + delay, name: 'Read', input: { file_path: '/src/reducer.ts' } }] } }), delay)
+  }
   setTimeout(() => {
     const decide = prompt.slice(prompt.lastIndexOf(tag)).includes('DECIDE')
     const text = 'Answer for ' + tag + ': the reducer folds deltas (reducer.ts:1).' + (decide ? '\\nNEEDS_OWNER: this needs a product call on retention.' : '')
@@ -93,6 +100,34 @@ async function boot(scope, env = {}) {
 }
 
 const agentMessages = (thread) => thread.messages.filter((m) => m.from === 'agent')
+
+// swarm-pbn.18: the explainer answerer composes its own item id, and it drifted.
+// It looked its item up as `${job.threadId}@${job.messageAt}`; since swarm-ar8e an id is
+// itemId({thread,to,by}) (`...@Explainer`), so the lookup found nothing, the doing patch carried
+// `thinking`, and once the first text delta had made the item `streaming` the rank guard dropped
+// it. Nothing errored: the "Reading X" line simply never appeared. This watches the item while it
+// streams, so a doing update that only lands before the first delta cannot satisfy it.
+test('a mid-stream tool call shows on the explainer own item while it streams', async () => {
+  const slug = 't3-doing'
+  const t = await boot(explainer(slug), { STUB_ANSWER_MS: '2500' })
+  try {
+    const asked = await t.ask('stream', 'The reducer folds deltas', 'Q-1 where does the reducer live? TOOLSTEP', 'd-1')
+    assert.ok([200, 201].includes(asked.status), asked.text)
+    const items = async () => (await t.h.request(`/api/scope/${slug}`, { headers: human })).json.items
+    // Settle-then-assert: a red prints the item chain that proves the drop, not only that a
+    // condition never held.
+    const settle = async (check, ms = 6000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await check()) return true; await new Promise((r) => setTimeout(r, 40)) } return false }
+    const dump = (list) => JSON.stringify(list.map(({ id, status, doing, text }) => ({ id, status, doing, text: text.slice(0, 40) })))
+    const landed = await settle(async () => (await items()).some((item) => item.status === 'streaming' && item.doing?.text === 'Reading reducer.ts'))
+    const seen = await items()
+    assert.ok(landed, `the doing line never landed on a streaming item; items were ${dump(seen)}`)
+    const doing = seen.filter((item) => item.doing?.text === 'Reading reducer.ts').at(-1)
+    assert.equal(doing.status, 'streaming', 'the doing update arrived after the answer was already streaming')
+    assert.match(doing.text, /^Partial for Q-1/, 'it belongs to the answer that is streaming')
+    const thread = (await t.get()).threads[0]
+    assert.equal(doing.id, itemId({ thread: thread.id, to: thread.messages[0].at, by: 'Explainer' }), 'the explainer own item, by its one id definition')
+  } finally { await t.h.close() }
+})
 
 test('three questions at once get three answers in parallel, each started at once, and the owner hears each Q&A as info', async () => {
   const t = await boot(explainer('t3-qa'))
