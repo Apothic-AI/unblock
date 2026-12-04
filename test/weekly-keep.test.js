@@ -42,11 +42,19 @@ async function json(base, pathname, options = {}) {
 }
 
 const decision = (title) => ({
-  kind: 'file', purpose: 'decision', title, why: `The lane needs a call on ${title}.`,
+  kind: 'page', purpose: 'decision', title, why: `The lane needs a call on ${title}.`,
   only_you: 'judgment', tried: ['The spec and past steers do not settle this.'],
-  fields: [{ name: 'answer', type: 'text', label: 'Answer', required: true, recommend: { value: 'Keep it short', why: 'Matches the other tabs.' } }],
 })
 const created = (res) => { assert.equal(res.response.status, 201, JSON.stringify(res.body)); return res.body }
+// C5: a new ask is a page, and a page is filed as a draft while its author writes it.
+// A fixture that needs an OPEN ask publishes the starter page, which is the question.
+async function filed(base, ask, origin) {
+  const { body } = await json(base, '/api/asks', { method: 'POST', body: JSON.stringify({ ask, origin }) })
+  assert.equal(body.ticket !== undefined, true, JSON.stringify(body))
+  if (body.status !== 'draft') return body
+  const updated = await json(base, `/api/asks/${body.ticket}/update`, { method: 'POST', body: JSON.stringify({ ready: true }) })
+  return updated.body.ask
+}
 
 /** Run the real CLI against the in-process daemon and capture its text output. */
 function cliText(args, env) {
@@ -66,9 +74,7 @@ test('keep clears the weekly park and the ask stays in today\'s deck across swee
   const base = `http://127.0.0.1:${daemon.port}`
   try {
     const filedAt = Date.now()
-    const ask = created(await json(base, '/api/asks', {
-      method: 'POST', body: JSON.stringify({ ask: decision('Rotate the exposed key'), origin: { session_id: 's-w', pane_id: 'w5H:pWW' } }),
-    }))
+    const ask = await filed(base, decision('Rotate the exposed key'), { session_id: 's-w', pane_id: 'w5H:pWW' })
 
     // Young ask: the sweeper leaves it alone.
     await daemon.sweep()
@@ -108,9 +114,7 @@ test('an ask that is only set aside is not also parked on the weekly list', asyn
   const base = `http://127.0.0.1:${daemon.port}`
   try {
     const filedAt = Date.now()
-    const ask = created(await json(base, '/api/asks', {
-      method: 'POST', body: JSON.stringify({ ask: decision('Name the staging host'), origin: { session_id: 's-a', pane_id: 'w5H:pAA' } }),
-    }))
+    const ask = await filed(base, decision('Name the staging host'), { session_id: 's-a', pane_id: 'w5H:pAA' })
     await json(base, `/api/asks/${ask.ticket}/aside`, { method: 'POST', body: JSON.stringify({ reason: 'next week' }) })
 
     await wait(Math.max(0, filedAt + weeklyAfterMs + 50 - Date.now()))
@@ -129,9 +133,7 @@ test('the CLI names the weekly band instead of reporting an empty queue', async 
   const env = { UNBLOCK_PORT: String(daemon.port), UNBLOCK_STATE_DIR: stateDir, UNBLOCK_AUTH: authSecret }
   try {
     const filedAt = Date.now()
-    const ask = created(await json(base, '/api/asks', {
-      method: 'POST', body: JSON.stringify({ ask: decision('Rotate the printed provider keys'), origin: { session_id: 's-l', pane_id: 'w5H:pLL' } }),
-    }))
+    const ask = await filed(base, decision('Rotate the printed provider keys'), { session_id: 's-l', pane_id: 'w5H:pLL' })
     await wait(Math.max(0, filedAt + weeklyAfterMs + 50 - Date.now()))
     await daemon.sweep()
     assert.ok((await json(base, `/api/asks/${ask.ticket}`)).body.weekly_at)
@@ -150,9 +152,7 @@ test('the CLI names the weekly band instead of reporting an empty queue', async 
     assert.match(weekly.stdout, /weekly decide-or-drop/i, 'and labels the band')
 
     // A ticket also says why it is out of today.
-    const copy = created(await json(base, '/api/asks', {
-      method: 'POST', body: JSON.stringify({ ask: decision('Pick the release channel'), origin: { session_id: 's-l', pane_id: 'w5H:pLL' } }),
-    }))
+    const copy = await filed(base, decision('Pick the release channel'), { session_id: 's-l', pane_id: 'w5H:pLL' })
     await wait(Math.max(0, Date.now() + weeklyAfterMs + 50 - Date.now()))
     await daemon.sweep()
     const stale = await json(base, `/api/asks/${copy.ticket}`)
@@ -170,9 +170,7 @@ test('queue state reports the weekly count so watchers cannot read it as clear',
   const base = `http://127.0.0.1:${daemon.port}`
   try {
     const filedAt = Date.now()
-    created(await json(base, '/api/asks', {
-      method: 'POST', body: JSON.stringify({ ask: decision('Decide the run cost cap'), origin: { session_id: 's-q', pane_id: 'w5H:pQQ' } }),
-    }))
+    await filed(base, decision('Decide the run cost cap'), { session_id: 's-q', pane_id: 'w5H:pQQ' })
     await wait(Math.max(0, filedAt + weeklyAfterMs + 50 - Date.now()))
     await daemon.sweep()
     // The SSE queue event is what every watcher and the statusline consume.

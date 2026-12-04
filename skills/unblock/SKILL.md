@@ -195,32 +195,34 @@ Writing it:
   lands. No history, no "as discussed".
 - `project`: one short workstream name, the same on every ask from it.
 - `steps`: the shortest path, each step naming the exact screen and link.
-- `fields`: one per thing you need back. `secret` for keys (never `text`),
-  `confirm` for "I did it", `choice` for real options, `text` for names and
-  URLs, `paste` for output only their machine can produce.
-  For anything beyond a single question that gains nothing from a page — context
-  to show, options to compare, an answer that deserves room of its own — file a
-  page ask (see Page asks below).
+- there are no fields: every ask you file is a page (see Page asks below).
+  Field types were removed — no `text`, `secret`, `choice`, `confirm` or
+  `paste`, and no `kind`/`fields` arguments. Anything a field used to carry
+  (options to compare, a key to type, a yes) is a labelled prompt on your page.
+  A key is masked by filing the ask with `"secret": true` — an attribute of the
+  ASK, not of a field — which stores every posted value as a secret reference.
 
 When you tell the human about an ask, send the title and its one link, nothing
 else. Do not repeat the questions in chat.
 
-## Page asks (kind: page)
+## Every ask is a page
 
-A PAGE ask is the DEFAULT for anything you put in front of the human: a form of
-your own design, formatted context, an image, a chart, a link out, an embedded
-artefact — and equally a single question whose answer deserves the room. Keep
-structured fields only for a simple single question that gains nothing from a
-page: one thing back, a name, a value, a yes. A page costs you real authoring
-effort — the ticket's page is a directory you edit, with assets to write or
-fetch — so this is a default, not a ban: spending that effort when the page
-carries the question better is the point, and reaching for fields only to skip
-it is the mistake.
+A page is the ONLY shape an ask can take now: field types are gone, and the
+daemon refuses a filing that carries `kind` or `fields`. The page IS the
+question — a form of your own design, formatted context, an image, a chart, a
+link out, an embedded artefact, or a single question with an answer that deserves
+the room. Nothing in the submission is judged: whatever the page posts is the
+answer, and the starter page's notes box is the only required part of it.
+
 You do not pass HTML: the tool creates a directory for the ticket and returns its
-path, you write the page there, and the human answers on it. The submission IS the
-answer. `unblock_park` with `kind: "page"` holds until it arrives and returns it;
-`unblock_file` with `kind: "page"` files it and delivers the answer into your pane
-when it comes. Neither needs a monitor of yours.
+path, you write the page there, and the human answers on it. `unblock_park`
+holds until it arrives and returns it; `unblock_file` files it and delivers the
+answer into your pane when it comes. Neither needs a monitor of yours.
+
+**A page is a draft until you publish it.** `unblock_update {ticket, ready: true}`
+is what puts it in the human's queue; until then it is out of the queue and cannot
+be answered. If you have nothing to add to the starter page, that page is still a
+real question — publish it rather than leaving the ask where nobody sees it.
 
 ```json
 { "kind": "page", "purpose": "decision", "title": "Pick the rollout plan",
@@ -286,10 +288,13 @@ answer: use it to decide what to ask next, never to act on.
 ticket, the open page and drafts on untouched fields. For consent, spend and
 message it takes `plan`, `spend` or `message`; changing them makes the page ask
 the human to look again. It takes `title`, `why`,
-`steps`, `links`, `tried`, `only_you`, `add_fields`, `remove_fields` and
-`replace_fields`. `replace_fields` swaps the whole list; to reword one question,
-send it in `add_fields` under the same name. An ask filed before the gate
-existed must include `tried` and `only_you` in its first update.
+`steps`, `links`, `tried`, `only_you` and `ready`. Field edits
+(`add_fields`, `remove_fields`, `replace_fields`) were removed: the page is the
+form, so a question is reworded by editing the page, not by changing an ask's
+field list. A question that genuinely changes shape is a NEW ask — cancelling and
+refiling costs the ticket, the open page and its drafts, so reword the page when
+you can. An ask filed before the gate existed must include `tried` and
+`only_you` in its first update.
 
 ## Telling the human how to answer
 

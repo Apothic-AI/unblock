@@ -16,7 +16,8 @@
     "web:dev": "vite web",
     "web:build": "vite build web",
     "build:scope-bundle": "vite build web --mode scope-bundle",
-    "vendor:scope-bundle": "sh scripts/vendor-scope-bundle.sh"
+    "vendor:scope-bundle": "sh scripts/vendor-scope-bundle.sh",
+    "test:floor": "node scripts/suite-floor.mjs"
   },
   "license": "MIT",
   "files": [

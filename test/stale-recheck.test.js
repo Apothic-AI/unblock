@@ -43,11 +43,19 @@ async function json(base, pathname, options = {}) {
 }
 
 const decision = (title) => ({
-  kind: 'file', purpose: 'decision', title, why: `The lane needs a call on ${title}.`,
+  kind: 'page', purpose: 'decision', title, why: `The lane needs a call on ${title}.`,
   only_you: 'judgment', tried: ['The spec and past steers do not settle this.'],
-  fields: [{ name: 'answer', type: 'text', label: 'Answer', required: true, recommend: { value: 'Keep it short', why: 'Matches the other tabs.' } }],
 })
 const created = (res) => { assert.equal(res.response.status, 201, JSON.stringify(res.body)); return res.body }
+// C5: a new ask is a page, and a page is filed as a draft while its author writes it.
+// A fixture that needs an OPEN ask publishes the starter page, which is the question.
+async function filed(base, ask, origin) {
+  const { body } = await json(base, '/api/asks', { method: 'POST', body: JSON.stringify({ ask, origin }) })
+  assert.equal(body.ticket !== undefined, true, JSON.stringify(body))
+  if (body.status !== 'draft') return body
+  const updated = await json(base, `/api/asks/${body.ticket}/update`, { method: 'POST', body: JSON.stringify({ ready: true }) })
+  return updated.body.ask
+}
 const posts = () => (existsSync(postLog) ? readFileSync(postLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => l.split('\x1f').filter(Boolean)) : [])
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -55,13 +63,9 @@ test('a day-old ask goes back to its lane once; a three-day-old ask moves to the
   const daemon = await startDaemon({ port: 0 })
   const base = `http://127.0.0.1:${daemon.port}`
   try {
-    const stale = created(await json(base, '/api/asks', {
-      method: 'POST', body: JSON.stringify({ ask: decision('Name the new tab'), origin: { session_id: 's-a', pane_id: 'w5H:pAA' } }),
-    }))
+    const stale = await filed(base, decision('Name the new tab'), { session_id: 's-a', pane_id: 'w5H:pAA' })
     const staleCreatedAt = Date.now()
-    const answered = created(await json(base, '/api/asks', {
-      method: 'POST', body: JSON.stringify({ ask: decision('Pick the chip color'), origin: { session_id: 's-b', pane_id: 'w5H:pBB' } }),
-    }))
+    const answered = await filed(base, decision('Pick the chip color'), { session_id: 's-b', pane_id: 'w5H:pBB' })
     await json(base, `/api/asks/${answered.ticket}/answer`, { method: 'POST', body: JSON.stringify({ values: { answer: 'blue' } }) })
 
     // Fresh asks are not rechecked.
@@ -97,9 +101,7 @@ test('a day-old ask goes back to its lane once; a three-day-old ask moves to the
     assert.equal(weekly.status, 'open', 'decide or drop is still Alex\'s call')
     assert.equal(posts().length, 1, 'moving to the weekly list sends nothing new')
 
-    const fresh = created(await json(base, '/api/asks', {
-      method: 'POST', body: JSON.stringify({ ask: decision('Order the nav'), origin: { session_id: 's-c', pane_id: 'w5H:pCC' } }),
-    }))
+    const fresh = await filed(base, decision('Order the nav'), { session_id: 's-c', pane_id: 'w5H:pCC' })
     const asks = (await json(base, '/api/asks')).body.asks
     const deck = qm.selectDeck({ asks })
     const today = deck.items.flatMap((item) => item.asks.map((ask) => ask.ticket))

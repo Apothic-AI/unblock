@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+/**
+ * The suite's count floor.
+ *
+ * There was no enforced floor before this file: 597 appeared only as prose in
+ * DECISIONS.md, so a run that quietly stopped collecting tests looked exactly
+ * like a run with fewer failures. This is the floor, in one place, checked.
+ *
+ * WHY 502
+ *   The 2026-12-03 operator ruling (swarm-c8cv) retired the fixtures whose
+ *   subject is the field-ask machinery the page-only redesign removes. That is
+ *   95 test blocks across 14 files, and the retirement is itemised in
+ *   DECISIONS.md. 597 measured before, 502 after: the floor is a count proxy,
+ *   and 95 fewer is removed obsolete assertions, not lost coverage — the
+ *   behaviour they covered no longer exists.
+ *
+ *   It is not 492 (597 - 105) because 105 was the number of FAILING test
+ *   entries, and 10 of those were not separate tests: three were aggregate
+ *   parents (`daemon API contract`, `live asks`, and the send-retry parent) and
+ *   seven covered behaviour that is still alive and went green when the fixture
+ *   filed the only shape a client may now file — a page (tui-origin-line 5,
+ *   tui-open-page 1, rails-sync-guard 1). A floor of 492 would let those seven
+ *   disappear unnoticed, which is the exact regression the floor exists to
+ *   catch.
+ *
+ * HOW TO USE IT
+ *   `npm run test:floor` runs the suite once and compares the total node
+ *   reports. It is deliberately separate from `npm test`: running the whole
+ *   suite twice per change costs minutes for a number that only moves when a
+ *   test is added or removed.
+ *
+ *   Adding tests raises the total; raise FLOOR in the same commit. Removing a
+ *   test is a decision: record it in DECISIONS.md and lower FLOOR there and
+ *   here, in that commit, together. Never lower FLOOR to make a red run pass —
+ *   the floor counts tests, it does not count passes, and the four known
+ *   `dompurify` web reds plus the live-items flake are expected to be red.
+ */
+import { spawn } from 'node:child_process'
+import { readdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+
+const FLOOR = 502
+const root = fileURLToPath(new URL('..', import.meta.url))
+const files = readdirSync(join(root, 'test')).filter((name) => name.endsWith('.test.js')).sort()
+
+const child = spawn(process.execPath, ['--test', ...files.map((name) => join('test', name))], {
+  cwd: root,
+  stdio: ['ignore', 'pipe', 'inherit'],
+})
+let out = ''
+child.stdout.setEncoding('utf8').on('data', (chunk) => { out += chunk })
+child.on('close', (status) => {
+  const number = (label) => {
+    const match = out.match(new RegExp(`^# ${label} (\\d+)$`, 'm'))
+    return match ? Number(match[1]) : null
+  }
+  const tests = number('tests')
+  const pass = number('pass')
+  const fail = number('fail')
+  const skipped = number('skipped')
+  if (tests === null) {
+    console.error('suite-floor: node printed no "# tests" line; the runner did not run')
+    process.exit(2)
+  }
+  console.log(`suite-floor: tests ${tests} (floor ${FLOOR}), pass ${pass}, fail ${fail}, skipped ${skipped}`)
+  if (fail) console.log('suite-floor: failures are expected for the four dompurify web reds and the live-items flake; this check counts tests, not passes')
+  if (status !== 0 && tests >= FLOOR) console.log(`suite-floor: the runner exited ${status}; the count is above the floor, so this is a test failure, not lost coverage`)
+  if (tests < FLOOR) {
+    console.error(`suite-floor: ${FLOOR - tests} test(s) below the floor. If a retirement was intended, record it in DECISIONS.md and lower FLOOR in the same commit; a filter that matches nothing prints "ok" and must not look like a pass.`)
+    process.exit(1)
+  }
+  process.exit(tests >= FLOOR ? 0 : 1)
+})

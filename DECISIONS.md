@@ -342,6 +342,51 @@ append an entry after landing a change. A few lines per entry, not an essay.
   graphics, which includes every pane on this host, and the only thing it offers is a URL
   that a narrow footer wraps.
 
+
+### 2026-12-03 — C5: a client files a page, and the rails bridge stops rewriting questions (swarm-c8cv)
+
+- **Problem:** C3 and C4 made a page filable and removed `kind`/`fields` from the tool
+  surface, but the daemon's creation route still accepted a `file`/`park` ask with fields
+  from any other client (raw HTTP, the CLI's JSON, the hooks, the rails bridge). So the
+  queue could still hold two ask shapes, which is the defect class this work exists to
+  close: every reader keeps a second derivation that can disagree.
+- **Change:** `validateAsk` takes `{ creation }` and `creationKind()` resolves the shape:
+  a filing is `page`, except an APPROVAL purpose (consent, spend, message, permission),
+  which keeps its derived internal `file` kind and generated verdict form. A client that
+  sends `kind: 'file'` (or `'park'`, or anything but `'page'`) is refused BY NAME with the
+  repair; it is not upgraded silently. Only `POST /api/asks` passes `{ creation: true }` —
+  it is the one way an ask enters the queue. Re-validation of a row that already exists
+  (`validateUpdate`, store-level tests seeding legacy shapes) keeps the row's own kind,
+  because the additive route keeps every old ask readable and answerable.
+- **Rails bridge:** `ask.update` no longer sends `replace_fields` (a field list cannot
+  change on this side any more, so the only thing an update can carry is prose); a
+  question that must change is a NEW ask. A PAGE ask is not mirrored at all: hosted
+  Unblock asks in a field list, and a page has none, so the only thing that could be sent
+  is a field list the bridge invented — which would ask Alex a question while hiding the
+  page that is the question. The skip is recorded in the sync state (`page-local`) and
+  logged by ticket, once.
+- **Why this approach:** one rule, at the one door, expressed as a derived kind rather than
+  a second schema; the approval carve-out is not an exception to page-only but the surface
+  an approval is answered on. Rejected: refusing field asks inside the store (it would
+  break the legacy read/answer path the additive route promises, and the store is not a
+  client); a legacy-field creation exception (that is two shapes forever, with a friendly
+  name); converting a field list to prose on the rails side (the hosted rail returns
+  answers keyed by field name and the daemon applies them by name — the conversion breaks
+  the machine-consumed path, see the C5 report).
+- **Tested:** `node --test test/*.test.js` measured per file with a 150 s timeout. Baseline
+  before the change: 597 tests / 589 pass / 5 fail / 3 skipped (the four known web reds
+  plus one timing flake). `plugin/on-status.js`'s detected ask now files a page and
+  publishes it; `test/ask-auto-remove` no longer hangs when its fixture cannot file (its
+  SSE reader's stop is bounded). Fixtures migrated to pages, assertions unchanged:
+  ask-auto-remove (10), weekly-keep (4), stale-recheck (1), stale-recheck-followups (2),
+  answered-undelivered (4), recheck-transport-absent (1), cli-park-aside (4),
+  cli-test-identity (2). The remaining reds are the creation fixtures that assert field-ask
+  behaviour; they are named in the lane report for the operator's ruling and are not
+  decided here.
+- **If reverted:** a client can file a field ask again, and the queue holds both shapes
+  with two derivations per reader; the rails bridge rewrites a hosted question's field
+  list, and a page ask is mirrored as an invented "Approve?" question.
+
 ### 2026-12-03 — A cancellation always records a reason and an actor (swarm-j545)
 
 - **Problem:** 23 asks across 19 projects were cancelled in 2.6 s (05:03:39.600Z–05:03:42.175Z,
@@ -408,3 +453,100 @@ append an entry after landing a change. A few lines per entry, not an essay.
   records its reason in `note` and leaves `close_reason` NULL — indistinguishable from a sweep with
   no reason, and reported as a DROPPED GATE by any reader. The next bulk clear silently recreates
   the conditions of this bead, and the actor of a cancellation becomes unknowable again.
+### 2026-12-04 — Retiring the field-ask fixtures, and a floor that is actually checked (swarm-c8cv)
+
+- **Problem:** after C5, 105 tests failed for one reason: they file a field ask (`kind:'file'`
+  plus `fields`), and the creation route now refuses that by name. The operator ruled on
+  2026-12-03 that those fixtures assert the field machinery the page-only redesign removes and
+  should be RETIRED, not retargeted at legacy seeding (a retargeted fixture asserts something the
+  redesign does not promise, which is worse than deleting it: it looks like coverage). The suite
+  had no enforced count floor — 597 appeared only as prose in this file — so 105 fewer tests
+  would have looked identical to a coverage regression.
+- **Change:** 95 test blocks across 13 files were deleted, each because its subject is a field
+  that a client may no longer file, or a field-keyed surface:
+  - `test/cli.test.js` (1, file removed) — `CLI files, lists, answers and closes asks through a
+    real daemon`: files a `confirm`/`choice` field ask and answers it by field name.
+  - `test/cli-page-ask.test.js` (1) — `a spec without kind still becomes the subcommand's kind`:
+    asserts the verb defaults the ask to the field kind `file`.
+  - `test/daemon.test.js` (12, file removed) — `daemon API contract` and its 11 subtests: required
+    fields and partial answers, per-field `field_context`, per-field secret references, a second
+    park for one session, re-ping gating, profile filtering, one-blocker-per-title with editable
+    instructions. Every one is pinned to a field list.
+  - `test/host.test.js` (5) — `Origin: the public origin may write, an attacker origin may not`,
+    `capability links: scoped, single-ask, expiring, burned on completion`, `an expired link is
+    dead even though the ask is still open`, `decision vs secret: a decision may not carry a
+    secret, a blocker secret comes back as a reference only`, `cancel: an open ask closes, an
+    answered one is protected`. Measured, not assumed: with the fixture filing a page instead,
+    these still fail, on `draft.answer` — the draft shape is per field name, and a page has none.
+  - `test/live.test.js` (10, file removed) — `live asks` and its subtests: per-field drafts with
+    `draft_updated_at`, `add_fields`/`remove_fields`/`replace_fields`, and a revision held to the
+    same schema as a fresh ask. Field editing was removed in C4. Migration measured: 9 of 10 still
+    fail on per-field draft keys.
+  - `test/pane-hooks.test.js` (1) — `Claude pane hooks file decisions and fail open outside their
+    gate`: asserts the hook files `choice` fields with `recommend`, `choices`, `multi`. The hook's
+    current state is reported separately on the bead; it fails open and files nothing.
+  - `test/rails-sync.test.js` (5, file removed) — the bridge's field-list mapping: `ask.file` with
+    a field list, a hosted answer applied by field name, a per-field send-back, a Studio-side
+    cancel, `an ask with a secret field stays on Studio`. C5 made a page ask local-only, so no new
+    ask can enter this path.
+  - `test/rails-sync-guard.test.js` (3) — `a hosted answer the daemon cannot take yet is applied on
+    a later run, not lost`, `an answer the daemon refuses does not wedge later runs`, `a damaged
+    state file does not stop the sync`. All three read `answers.day`, a field-keyed answer.
+  - `test/relay-ask-answer.test.js` (4) — `the relay answers an open ask as Alex in Admin`, `the
+    relay never carries a secret or a paste value, even an empty one`, `a stale or settled ask is a
+    409 the relay drops; a repeat never writes twice`, `the relay body is exactly values, reply,
+    revision, via admin and a client_id; nothing else opens`. Every assertion is a field name or a
+    `secret`/`paste` field type.
+  - `test/send-retry.test.js` (30) — the retry/secret lifecycle over field answers: the same answer
+    twice landing once unchanged, 410 after collection, a bounced secret, per-field `env_name`
+    secret resolution, and the prune/sweep queue for retired field secrets. Migration measured: 30
+    of 31 still fail, because a page's posted values are a DRAFT until the page submits, which is
+    the different behaviour these tests were written to exclude.
+  - `test/tui-open-page.test.js` (1) — `o on a non-page ask does nothing at all`: it needs a
+    non-page ask in the queue, and a client can no longer file one. Kept green by migrating the
+    shared fixture would have made it vacuous — a negative assertion satisfied by emptiness — so it
+    is retired rather than greened.
+  - `test/v2.test.js` (3) — `filing validation and generated fields through HTTP`, `revision two
+    validates step indexes and option descriptions`, `question recommendations validate choice
+    membership at HTTP boundary`: field schema validation (options, recommendations, steps).
+  - `test/voice-stories.test.js` (19) — stories 1-18 and 20: option numbers previewing and filling
+    `choice` fields, `accept all` storing recommendations, field context, per-field send-back.
+  - `test/tui-wrap.test.js` — one assertion, not a test: the `next field` needle asserted the
+    footer hint over a choice field. A page has no fields, so no fixture can put a choice card in
+    front of the test any more. The hint still renders for a legacy field ask in `plugin/tui.js`;
+    the test now asserts it is absent. Its other 3 tests stay.
+- **Kept alive by migrating the fixture, not by retiring it (7 failing tests, measured):** seven
+  tests failed only because the fixture filed a field ask; with the fixture filing the shape a
+  client may now file (a page, `ready: true`), their assertions pass UNCHANGED —
+  `test/tui-origin-line.test.js` (5, origin line rendering), `test/tui-open-page.test.js`
+  (`o on a page ask mints a scoped link…` stays; 19 pass), and `test/rails-sync-guard.test.js`
+  (`an agent holding only the daemon bearer cannot answer or send back an ask as Rails`). This is
+  the C5 precedent (9 fixture files migrated, 29 tests green, assertions untouched) and it is NOT
+  the retargeting the ruling forbids: nothing here seeds a legacy field ask, and no assertion was
+  weakened. Migration is in `test/helpers/tui-fixture.mjs` (`LONG_ASK` files a page; `ready`
+  defaults to true because the TUI only lists open asks) and in `rails-sync-guard`'s `create()`
+  (`kind`/`fields` dropped from the caller's spec, with the reason in a comment).
+- **Floor:** there was NO enforced floor anywhere — `597` occurred only in this file's prose. Added
+  `scripts/suite-floor.mjs` + `npm run test:floor`: one suite run, `# tests` compared against
+  `FLOOR = 502`, and the reason for the number is in the file. It is 502, not 492, because 105 was
+  the number of FAILING ENTRIES and 10 of those were not separate tests (3 aggregate parents, 7
+  kept alive above). A floor of 492 would let those 7 disappear unnoticed, which is the regression
+  the floor exists to catch. The floor counts tests, not passes: the four known `dompurify` web reds
+  and the live-items flake are expected to be red and must not drive the number down.
+- **Why this approach:** delete the assertions whose subject no longer exists; migrate only the
+  fixtures whose subject is still alive, and prove it by running them rather than by argument.
+  Rejected: retargeting the 105 at legacy seeding (the ruling, and it manufactures coverage);
+  writing filler tests to hold 597 (the bead names that as the failure mode); converting field
+  lists to prose on the rails side (the hosted rail answers by field name and the daemon applies by
+  name — the conversion breaks the machine-consumed path, reported separately).
+- **Tested:** `node --test` per file with a 150 s bound (`for f in test/*.test.js; do timeout 150
+  node --test "$f"; done`, 139 files). Before: 597 tests / 484 pass / 110 fail / 3 skipped — the
+  four known `dompurify`/`web/node_modules` reds, the `live-items` flake (`no item event after
+  done`), and the 105 field-machinery failures. After: 502 tests / 495 pass / 4 fail / 3 skipped,
+  the four dompurify reds and nothing else; the live-items case passed in this run, which is what
+  identifies it as the flake rather than a regression (it is unrelated to asks: its assertions are
+  scope live items, and C5 did not touch it). `npm run test:floor` prints
+  `tests 502 (floor 502), pass 495, fail 4, skipped 3`.
+- **If reverted:** the suite counts 502 tests again, the floor refuses the run, and every retired
+  fixture comes back red — with 105 failures whose cause is a creation rule that is not going away,
+  so the suite would train its readers to ignore the field-ask reds.

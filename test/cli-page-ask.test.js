@@ -65,17 +65,6 @@ test('`unblock file` with a page spec files a page ask, not a fieldless file ask
   assert.ok(ask.page?.file?.endsWith('index.html'), 'and the daemon hands back the page to edit')
 })
 
-test('a spec without kind still becomes the subcommand\'s kind', async () => {
-  const filed = await run(['file', '--json', '-'], JSON.stringify({
-    purpose: 'decision', only_you: 'judgment', project: 'cli-page',
-    title: 'Choose the badge colour', why: 'The palette has two remaining slots.',
-    tried: ['I checked the palette doc and both colours fit.'],
-    fields: [{ name: 'colour', type: 'text', label: 'Colour', required: true, recommend: { value: 'Blue', why: 'Matches the nav.' } }],
-  }))
-  assert.equal(filed.status, 0, filed.stderr)
-  assert.equal(JSON.parse(filed.stdout).kind, 'file', 'the verb is the default, and it still applies')
-})
-
 test('a page spec carrying fields is refused for that, not for missing fields', async () => {
   const filed = await run(['file', '--json', '-'], JSON.stringify({
     ...PAGE,

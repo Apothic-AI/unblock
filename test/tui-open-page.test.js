@@ -666,23 +666,6 @@ test('o on a page ask mints a scoped link and opens it in a split pane', async (
     await fixture.close()
   }
 })
-
-test('o on a non-page ask does nothing at all', async () => {
-  const fixture = await bootFixtureDaemon() // the wrap-test park ask: no page
-  const { herdr, env, browser } = await happyEnv()
-  try {
-    const frame = await driveTui({ env: { ...fixture.env, ...env }, keys: [['\r', 900], ['o', 1400]] })
-    assert.deepEqual(herdr.methods().filter((method) => method.startsWith('pane.')), [], 'no split, no input')
-    assert.deepEqual(browser.calls(), [], 'and no browser either')
-    assert.doesNotMatch(frame, /open page/, 'no chip on an ask with no page')
-    assert.doesNotMatch(frame, /\/u\/[A-Za-z0-9_-]+/, 'no link minted')
-    assert.doesNotMatch(frame, /could not open|needs pixel|needs kitty/, 'and no error either')
-  } finally {
-    await herdr.close()
-    await fixture.close()
-  }
-})
-
 test('pixel absent: the page opens in the browser, with the URL and the optional install', async () => {
   const fixture = await bootFixtureDaemon({ ask: PAGE_ASK, ready: true })
   const { herdr, env, browser } = await happyEnv()

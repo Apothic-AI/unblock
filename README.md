@@ -58,15 +58,18 @@ ask never interrupts anything, so you can answer them in any order. Answering
 the parked one wakes the agent, and it collects every filed answer that landed
 while it was away.
 
-An agent that needs three things declares one park with three fields. It does
-not park three times, because it can only be stopped in one place.
+Every ask is a page: an agent writes the form, the human answers on it, and
+whatever the page posts is the answer. Field types are gone, so a page carries a
+labelled prompt for each thing the agent needs back, and a notes box that the
+submit path requires. An agent that needs three things asks for all three on one
+page and does not park three times, because it can only be stopped in one place.
 
 | tool | does |
 | --- | --- |
 | `unblock_file` | register an ask and keep working |
 | `unblock_park` | register an ask and wait on it |
 | `unblock_peek` | read what they have typed so far, without consuming it |
-| `unblock_update` | revise an open ask in place — add, drop or reword questions |
+| `unblock_update` | revise an open ask in place — restate it, or mark its page ready |
 | `unblock_check` | collect answers, and see what is part way filled in |
 | `unblock_cancel` | withdraw an open ask |
 
@@ -145,20 +148,21 @@ they are still on the page.
 The loop is: **file → watch the drafts → `unblock_update` → check.**
 
 ```
-unblock_file   ub_7xk2m9   "which database?" + "which region?"
-               human picks "the replica"
-unblock_peek   ub_7xk2m9   draft.database = "replica"
-unblock_update ub_7xk2m9   add_fields: [{ name: "lag_tolerance", ... }]
-               the open page grows a third question on its own
-unblock_check  ub_7xk2m9   all three answers at once
+unblock_file   page.json          the daemon returns the page directory to author
+unblock_update ub_7xk2m9 ready: true  publish it into the queue
+               human answers on the page
+unblock_peek   ub_7xk2m9            draft.replica = true, without consuming it
+unblock_check  ub_7xk2m9            the submission, as they sent it
 ```
 
 `unblock_update` mutates an OPEN ask through the same schema as `unblock_file`,
 so a revision can never reach a shape a fresh ask could not. It keeps the
-ticket, the link they already have open, and every draft on a field it does not
-touch. Removing a field takes that field's draft and note with it. An answered,
-bounced or cancelled ask is refused: a revision would change the question they
-already answered.
+ticket, the link they already have open, and the page they are reading. It no
+longer edits questions: `add_fields`, `remove_fields` and `replace_fields` are
+refused by name, because the page is the form and rewording a question means
+editing the page. A question that genuinely changes shape is a new ask. An
+answered, bounced or cancelled ask is refused: a revision would change the
+question they already answered.
 
 Three ways to watch, cheapest first:
 

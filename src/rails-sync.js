@@ -364,8 +364,21 @@ export function createRailsSync({ daemonOrigin, daemonToken, hostedUrl, accessTo
     const state = loadState(statePath, log)
 
     for (const ask of asks) {
-      if (ask.status !== 'open' || !mirrorable(ask)) continue
+      if (ask.status !== 'open') continue
       const entry = state[ask.ticket]
+      // C5: a page ask is NOT mirrored. Hosted Unblock asks in fields, and a page — which
+      // IS the question — has none: sending it a field list would ask Alex a question it
+      // invented, with the page he needs to read invisible on that side. Record the
+      // reason once, by name, instead of approximating the conversion.
+      if (ask.kind === 'page') {
+        if (entry?.status !== 'page-local') {
+          state[ask.ticket] = { revision: ask.revision, status: 'page-local' }
+          log(`page ${ask.ticket} stays on Studio: hosted Unblock asks in a field list, and a page is not one`)
+          saveState(statePath, state)
+        }
+        continue
+      }
+      if (!mirrorable(ask)) continue
       const retry = entry?.status === 'skipped' && entry.revision !== ask.revision
       if (entry && !retry) continue
       try {
@@ -390,7 +403,11 @@ export function createRailsSync({ daemonOrigin, daemonToken, hostedUrl, accessTo
       if (ask.status !== 'open' || entry?.status !== 'open' || !entry.hosted) continue
       if (!(ask.revision > entry.revision)) continue
       try {
-        await tool('ask.update', { ticket: entry.hosted, why: mapWhy(ask), replace_fields: mapFields(ask) })
+        // C5: no replace_fields. Hosted Unblock may restate the question's text, but it may
+        // not rewrite its questions: a field list cannot change on the daemon side any more
+        // (field edits were removed in C4), so the only thing an update can carry is prose.
+        // A question that genuinely must change is a NEW ask, not an edit of this one.
+        await tool('ask.update', { ticket: entry.hosted, why: mapWhy(ask) })
         entry.revision = ask.revision
         saveState(statePath, state)
       } catch (error) {

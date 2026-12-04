@@ -1305,7 +1305,10 @@ async function submitAskPage(req, res, ask, answeredVia) {
         path.includes('-wt/') || path.includes('/factory-worktrees/') || path.includes('/.claude/worktrees/'))) {
         return sendJson(res, 403, { error: 'worktree origins cannot file asks while refuseWorktreeOrigins is enabled', code: 'WORKTREE_ORIGIN' })
       }
-      const ask = store.create(validateAsk(body.ask), await verifiedOrigin(origin))
+      // C5: this route is the ONLY way an ask enters the queue, so it is where the
+      // page-only rule belongs. A client that asks for a field ask is refused by name,
+      // not upgraded silently; an approval purpose keeps its generated form.
+      const ask = store.create(validateAsk(body.ask, { creation: true }), await verifiedOrigin(origin))
       emitQueue()
       // A page ask is authored in a directory, so filing it must hand the agent the path it
       // will edit. The directory and the template are created here, on the daemon side, because

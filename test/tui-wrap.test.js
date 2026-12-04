@@ -37,10 +37,14 @@ test('a long ask wraps to the terminal width instead of clipping', async () => {
     'which one you want.',
     'verbatim.',
     'staging-banner-copy-drafts',
-    'next field',
   ]) {
     assert.ok(flat.includes(needle), `"${needle}" is missing from the frame:\n${frame}`)
   }
+  // `next field`, the footer hint over a choice field, is no longer asserted: a
+  // client may only file a page (C5), and a page has no fields, so no fixture can
+  // put a choice card in front of this test any more. The hint itself still
+  // renders for a legacy field ask (plugin/tui.js); nothing exercises that here.
+  assert.doesNotMatch(flat, /next field/, 'a page has no fields, so no field hint')
 
   // No row runs past the terminal, and only the header line (workspace, pane,
   // age — meta, not prose) is allowed to ellipsize.

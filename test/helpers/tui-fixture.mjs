@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { trackScratchDir } from './daemon-instance.mjs'
 
 export const LONG_ASK = {
-  kind: 'park', purpose: 'question', only_you: 'judgment', project: 'wrap-test',
+  purpose: 'question', only_you: 'judgment', project: 'wrap-test',
   title: 'Pick the staging banner wording',
   why: 'The banner runs across the top of every staging page, and the current copy was written for the '
     + 'internal team. Customers now see staging during onboarding, so the wording has to warn without '
@@ -24,17 +24,14 @@ export const LONG_ASK = {
     'If none fit, write the line you want in the field below and the agent will use it verbatim.',
   ],
   links: [{ label: 'Banner copy drafts', url: 'https://example.invalid/docs/staging-banner-copy-drafts-and-notes' }],
-  fields: [{
-    name: 'pick', type: 'choice', label: 'Which draft goes live', required: true,
-    choices: [{ value: 'a', label: 'Draft A' }, { value: 'b', label: 'Draft B' }],
-  }],
+
 }
 
 export async function bootFixtureDaemon({
   ask = LONG_ASK,
   // A page ask is filed as a draft (out of the queue) until its author marks it
   // ready; the TUI only deals open asks, so a page fixture says so here.
-  ready = false,
+  ready = true,
   // What the daemon would have collected from herdr (plugin/herdr.js paneOrigin).
   // Defaults to the sparse shape an old ask or a stock build carries, so the
   // fallback rendering is what an existing test sees.

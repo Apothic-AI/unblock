@@ -27,12 +27,13 @@ const cli = join(import.meta.dirname, '..', 'bin', 'unblock.js')
 const LIVE_PANE = 'w17:p5K'
 const LIVE_SESSION = 'live-lane-session'
 
+// C5: a new ask is a page and the page is the question. This test is about the lane
+// identity an ask carries, not about what it asks, so the page is filed as-is.
 const askBody = (title) => JSON.stringify({
-  kind: 'file', why: 'A human must resolve the last step to proceed.', project: 'test-identity',
+  kind: 'page', why: 'A human must resolve the last step to proceed.', project: 'test-identity',
   only_you: 'their_account', consent_blocked_by: 'device',
   tried: ['ran the settings API and it refused: needs the owner'],
   links: [{ url: 'https://example.com/settings/keys' }],
-  fields: [{ name: 'answer', type: 'text', label: 'Answer', required: true }],
   title,
 })
 
@@ -108,6 +109,13 @@ test('an ask filed in a temp state dir is not in the operator queue view', async
     assert.equal(filed.status, 0, filed.stderr)
     const ticket = JSON.parse(filed.stdout).ask ? JSON.parse(filed.stdout).ask.ticket : JSON.parse(filed.stdout).ticket
     assert.ok(ticket, filed.stdout)
+    // C5: the CLI files a page as a draft, out of the queue until its author publishes
+    // it. The starter page is the question here, so publish it and keep the assertion.
+    const tempAuth = JSON.parse(readFileSync(join(state, 'daemon.json'), 'utf8')).auth
+    await fetch(`http://127.0.0.1:${port}/api/asks/${ticket}/update`, {
+      method: 'POST', headers: { authorization: `Bearer ${tempAuth}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ready: true }),
+    })
     assert.ok(operator.every((ask) => ask.ticket !== ticket), `the test's ${ticket} reached the operator's queue`)
     // And it is where the test put it: the temp daemon's own view has it.
     const mine = await fetch(`http://127.0.0.1:${port}/api/asks?profile=*`, {

@@ -49,11 +49,19 @@ async function json(base, pathname, options = {}) {
 }
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+// C5: a new ask is a page; filed as a draft until its author publishes it. These tests
+// are about the recheck notice, so each one files and publishes, and nothing else changes.
 const decision = (title) => ({
-  kind: 'file', purpose: 'decision', title, why: `The lane needs a call on ${title}.`,
+  kind: 'page', purpose: 'decision', title, why: `The lane needs a call on ${title}.`,
   only_you: 'judgment', tried: ['The spec and past steers do not settle this.'],
-  fields: [{ name: 'answer', type: 'text', label: 'Answer', required: true, recommend: { value: 'Keep it short', why: 'Matches the other tabs.' } }],
 })
+async function filed(base, ask, origin) {
+  const { body } = await json(base, '/api/asks', { method: 'POST', body: JSON.stringify({ ask, origin }) })
+  assert.equal(body.ticket !== undefined, true, JSON.stringify(body))
+  if (body.status !== 'draft') return body
+  const updated = await json(base, `/api/asks/${body.ticket}/update`, { method: 'POST', body: JSON.stringify({ ready: true }) })
+  return updated.body.ask
+}
 
 /** Run a command without blocking this process's event loop: the daemon under test runs in it. */
 function run(args, env = process.env) {
@@ -80,10 +88,7 @@ test('an undeliverable recheck is an error on the ask, not a set-aside and not n
   const daemon = await startDaemon({ port: 0 })
   const base = `http://127.0.0.1:${daemon.port}`
   try {
-    const absent = (await json(base, '/api/asks', {
-      method: 'POST',
-      body: JSON.stringify({ ask: decision('Pick the release note'), origin: { agent: 'claude', pane_id: 'w5H:pT1' } }),
-    })).body
+    const absent = await filed(base, decision('Pick the release note'), { agent: 'claude', pane_id: 'w5H:pT1' })
     await wait(350)
 
     // 1. No transport installed. The absence is recorded once and stops the retry loop, but
@@ -108,10 +113,7 @@ test('an undeliverable recheck is an error on the ask, not a set-aside and not n
     // error, with the ask still in the queue. This is the case that used to become
     // set_aside_reason='origin_unreachable' after three rounds.
     process.env.UNBLOCK_LANE_POST_BIN = failingBin
-    const refused = (await json(base, '/api/asks', {
-      method: 'POST',
-      body: JSON.stringify({ ask: decision('Pick the empty state copy'), origin: { agent: 'claude', pane_id: 'w5H:pT2' } }),
-    })).body
+    const refused = await filed(base, decision('Pick the empty state copy'), { agent: 'claude', pane_id: 'w5H:pT2' })
     await wait(350)
     for (let i = 0; i < 4; i += 1) await sweepCapturingLog(daemon)
     const two = (await json(base, `/api/asks/${refused.ticket}`)).body

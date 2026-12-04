@@ -55,15 +55,17 @@ test('an undeliverable recheck is tried three times, then given up', async () =>
     const res = await json(base, '/api/asks', {
       method: 'POST',
       body: JSON.stringify({
+        // C5: a page is filed as a draft; this fixture publishes the starter page so the
+        // ask it manages is open, which is what it was before the shape changed.
         ask: {
-          kind: 'file', purpose: 'decision', title: 'Name the new tab', why: 'The lane needs a call on the tab name.',
+          kind: 'page', purpose: 'decision', title: 'Name the new tab', why: 'The lane needs a call on the tab name.',
           only_you: 'judgment', tried: ['The spec and past steers do not settle this.'],
-          fields: [{ name: 'answer', type: 'text', label: 'Answer', required: true, recommend: { value: 'Review', why: 'Matches the nav.' } }],
         },
         origin: { session_id: 's-a', pane_id: 'w5H:pGONE' },
       }),
     })
     assert.equal(res.response.status, 201, JSON.stringify(res.body))
+    await json(base, `/api/asks/${res.body.ticket}/update`, { method: 'POST', body: JSON.stringify({ ready: true }) })
     await wait(60)
     for (let i = 0; i < 5; i += 1) await daemon.sweep()
     assert.equal(calls(), 3, 'three attempts, then no more')

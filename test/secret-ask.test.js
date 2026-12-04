@@ -67,11 +67,21 @@ test('an answer to a secret ask never lands in SQLite as plain text', async () =
   try {
     const auth = loadOrCreateSecret()
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${auth}` }
+    // C5: a filing is a page, and the secret is an ASK-level attribute rather than a field
+    // type — so the page carries it and every posted value is stored as a reference, which
+    // is exactly what this test asserts. Published because a page is a draft until it is.
     const filed = await fetch(`http://127.0.0.1:${daemon.port}/api/asks`, {
-      method: 'POST', headers, body: JSON.stringify({ ask: validateAsk(askBody({ secret: true })), origin: normalizeOrigin({ agent: 'claude' }) }),
+      method: 'POST', headers, body: JSON.stringify({
+        ask: { ...gate, kind: 'page', secret: true, title: 'Something', why: 'It unblocks the work.' },
+        origin: normalizeOrigin({ agent: 'claude' }),
+      }),
     })
-    const ask = await filed.json()
-    assert.equal(filed.status, 201, JSON.stringify(ask))
+    const created = await filed.json()
+    assert.equal(filed.status, 201, JSON.stringify(created))
+    await fetch(`http://127.0.0.1:${daemon.port}/api/asks/${created.ticket}/update`, {
+      method: 'POST', headers, body: JSON.stringify({ ready: true }),
+    })
+    const ask = created
     const answered = await fetch(`http://127.0.0.1:${daemon.port}/api/asks/${ask.ticket}/answer`, {
       method: 'POST', headers, body: JSON.stringify({ values: { answer: 'hunter2' }, revision: ask.revision }),
     })

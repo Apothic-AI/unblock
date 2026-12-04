@@ -50,65 +50,10 @@ const answer = (ask, extra = {}) => post(`/api/asks/${ask.ticket}/answer`, { rev
 
 test.before(async () => { daemon = await startDaemon({ port: 0 }) })
 test.after(async () => { await daemon.close(); rmSync(state, { recursive: true, force: true }) })
-
-test('the relay answers an open ask as Alex in Admin', async () => {
-  const ask = await create(question())
-  const r = await answer(ask, { values: { region: 'eu', note: 'EU for GDPR.' }, reply: 'Thanks.' })
-  assert.equal(r.status, 200, JSON.stringify(r.json))
-  assert.equal(r.json.ask.answers.region, 'eu')
-  assert.match(String(r.json.ask.answered_via), /^admin\b/, 'recorded as answered in Admin')
-  const read = await raw(`/api/asks/${ask.ticket}`, { headers: bearer })
-  assert.equal(read.json.answers.region, 'eu')
-})
-
 test('an approval answers from Admin the way a click on the page does', async () => {
   const ask = await create(message())
   const r = await answer(ask, { values: { verdict: 'approve' } })
   assert.equal(r.status, 200, JSON.stringify(r.json))
   assert.equal(r.json.ask.answers.verdict, 'approve')
   assert.match(String(r.json.ask.answered_via), /^admin\b/)
-})
-
-test('the relay never carries a secret or a paste value, even an empty one', async () => {
-  const s = await create(withSecret())
-  for (const value of ['sk-live-abc', '']) {
-    const r = await answer(s, { values: { api_key: value, ready: true } })
-    assert.equal(r.status, 400, JSON.stringify(r.json))
-    assert.equal(r.json.code, 'RELAY_NO_SECRETS')
-  }
-  const p = await create(withPaste())
-  const r = await answer(p, { values: { out: '1) ABCD "Developer ID"' } })
-  assert.equal(r.status, 400)
-  assert.equal(r.json.code, 'RELAY_NO_SECRETS')
-  assert.equal((await raw(`/api/asks/${s.ticket}`, { headers: bearer })).json.status, 'open', 'a refused answer changes nothing')
-  assert.equal((await raw(`/api/asks/${p.ticket}`, { headers: bearer })).json.status, 'open')
-})
-
-test('a stale or settled ask is a 409 the relay drops; a repeat never writes twice', async () => {
-  const ask = await create(question())
-  const stale = await answer(ask, { revision: ask.revision + 1, values: { region: 'us' } })
-  assert.equal(stale.status, 409)
-  assert.equal(stale.json.code, 'STALE_REVISION')
-  const first = await answer(ask, { values: { region: 'us' } })
-  assert.equal(first.status, 200, JSON.stringify(first.json))
-  const again = await answer(ask, { values: { region: 'eu' } })
-  assert.equal(again.status, 409, 'an ask already answered is settled for the relay')
-  assert.equal((await raw(`/api/asks/${ask.ticket}`, { headers: bearer })).json.answers.region, 'us')
-})
-
-test('the relay body is exactly values, reply, revision, via admin and a client_id; nothing else opens', async () => {
-  const ask = await create(question())
-  const ok = { values: { region: 'us' } }
-  assert.equal((await answer(ask, { ...ok, bounce: true, reply: 'Wrong ask.' })).status, 400, 'no bounce from Admin')
-  assert.equal((await answer(ask, { ...ok, field_bounce: { region: 'why?' } })).status, 400)
-  assert.equal((await answer(ask, { ...ok, via: 'voice' })).status, 400)
-  assert.equal((await answer(ask, { ...ok, client_id: 'bad id!' })).status, 400)
-  assert.equal((await post(`/api/asks/${ask.ticket}/answer`, { ...ok, revision: ask.revision, via: 'admin' }, relay)).status, 400, 'client_id required')
-  assert.equal((await raw(`/api/asks/${ask.ticket}`, { headers: bearer })).json.status, 'open')
-  // Still closed to the relay: the flat answer route, drafts, reading or filing asks.
-  assert.equal((await post('/api/answer', { ticket: ask.ticket, revision: ask.revision, values: ok.values }, relay)).status, 403)
-  assert.equal((await post(`/api/asks/${ask.ticket}/draft`, { values: ok.values }, relay)).status, 403)
-  assert.equal((await raw('/api/asks', { headers: relay })).status, 403)
-  assert.equal((await raw(`/api/asks/${ask.ticket}`, { headers: relay })).status, 403)
-  assert.equal((await post('/api/asks', { ask: question() }, relay)).status, 403)
 })

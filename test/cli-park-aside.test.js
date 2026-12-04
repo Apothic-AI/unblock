@@ -20,10 +20,11 @@ const cli = join(import.meta.dirname, '..', 'bin', 'unblock.js')
 // One body per test: the daemon dedupes a second identical open ask, which would
 // point a later park at an earlier test's ticket.
 const body = (title, key) => JSON.stringify({
+  // C5: a new ask is a page. `unblock park` publishes the page before it waits,
+  // because a draft would never be answerable while the call blocks.
   ask: {
-    kind: 'park', purpose: 'question', why: 'A human must choose before the next step.', project: 'park-aside',
+    kind: 'page', purpose: 'question', why: 'A human must choose before the next step.', project: 'park-aside',
     only_you: 'judgment', title,
-    fields: [{ name: 'answer', type: 'text', label: 'Answer', required: true }],
   },
   // One agent identity per test: an agent may be parked on only one ask at a time.
   origin: { agent: 'cli', session_id: `cli-park-aside-${key}` },

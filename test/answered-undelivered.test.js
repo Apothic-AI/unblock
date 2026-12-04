@@ -81,15 +81,18 @@ async function json(base, pathname, options = {}) {
   })
   return { response, body: await response.json() }
 }
+// C5: a new ask is a page, and the page is the question. A page is filed as a draft
+// while its author writes it; a fixture that needs an open ask publishes the starter.
 const decision = (title) => ({
-  kind: 'file', purpose: 'decision', title, why: `The lane needs a call on ${title}.`,
+  kind: 'page', purpose: 'decision', title, why: `The lane needs a call on ${title}.`,
   only_you: 'judgment', tried: ['The spec and past steers do not settle this.'],
-  fields: [{ name: 'answer', type: 'text', label: 'Answer', required: true, recommend: { value: 'Keep it short', why: 'Matches the other tabs.' } }],
 })
 async function file(base, ask, origin) {
   const res = await json(base, '/api/asks', { method: 'POST', body: JSON.stringify({ ask, origin }) })
   assert.equal(res.response.status, 201, JSON.stringify(res.body))
-  return res.body
+  if (res.body.status !== 'draft') return res.body
+  const published = await json(base, `/api/asks/${res.body.ticket}/update`, { method: 'POST', body: JSON.stringify({ ready: true }) })
+  return published.body.ask
 }
 const get = async (base, ticket) => (await json(base, `/api/asks/${ticket}`)).body
 async function answer(base, ticket) {

@@ -55,16 +55,27 @@ try {
   const origin = await paneOrigin(String(paneId))
   const workspace = origin.workspace_name || `pane ${paneId}`
   const agent = event?.agent ?? origin.agent ?? 'An agent'
+  // C5: every ask filed is a page, so a detected ask is one too. The starter page IS the
+  // right surface here — there is no structured question to render, and the page's answer
+  // and required notes are what "handled in the pane" used to be a confirm for. The old
+  // confirm field is gone with the rest of the field types; the guidance it carried moves
+  // into `why`, where the page renders it.
   const ask = {
-    kind: 'file', purpose: 'decision', only_you: 'judgment', project: origin.workspace_name || 'herdr',
+    kind: 'page', purpose: 'decision', only_you: 'judgment', project: origin.workspace_name || 'herdr',
     title: plainify(`${agent} is waiting in ${workspace}`).slice(0, 90),
-    why: 'Detected by herdr, not declared by the agent, so there is no structured ask to read. Open the pane from the link on this card.',
+    why: 'Detected by herdr, not declared by the agent, so there is no structured ask to read. Open the pane from the link on this card, then say what you did there — the note is what the lane gets.',
     tried: ['Herdr saw this agent stop and wait without filing a question, so there is nothing structured to show here.'],
-    fields: [{ name: 'handled', type: 'confirm', label: 'Handled in the pane', recommend: { value: true, why: 'Mark it once you have dealt with it in the pane.' } }],
     ttl_seconds: 60 * 60 * 12,
   }
   validateAsk(ask)
-  const filed = await api('/api/asks', { ask, origin: { ...origin, agent, detected: true, kind: process.env.UNBLOCK_ORIGIN_KIND } })
+  let filed = await api('/api/asks', { ask, origin: { ...origin, agent, detected: true, kind: process.env.UNBLOCK_ORIGIN_KIND } })
+  // A page is filed as a draft, out of the queue until its author publishes it. Nobody is
+  // authoring this one, so publish the starter page: leaving it draft would put the ask
+  // where no human can see it, which is worse than not filing at all.
+  if (filed.status === 'draft') {
+    const published = await api(`/api/asks/${encodeURIComponent(filed.ticket)}/update`, { ready: true })
+    filed = published.ask ?? filed
+  }
   register(filed.ticket, String(paneId), 'detected')
   // Registering is only half of the wake path: pane-wake.js is the process that
   // delivers the answer into the pane, and NOTHING spawned it for an ask filed this

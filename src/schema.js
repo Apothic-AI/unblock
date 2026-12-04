@@ -349,10 +349,35 @@ function triedFromString(text) {
 }
 
 /**
+ * The shape a NEW ask takes when a client files one.
+ *
+ * C5: every operator-facing ask is a page. A page carries no fields — the page IS
+ * the question — so a filing is page-shaped and cannot ask for another shape. An
+ * APPROVAL ask (consent, spend, message, permission) is not an exception to that:
+ * it is answered on the verdict form the daemon generates, so its internal kind
+ * stays 'file' and its fields stay derived. No client picks either kind: an old
+ * caller that sends `kind: 'file'` is refused BY NAME rather than quietly upgraded,
+ * so it cannot believe it filed the shape it asked for.
+ *
+ * `creation` is the filing path (the daemon's creation route, which every client —
+ * MCP, CLI, hooks, the rails bridge — goes through). Without it, validateAsk is
+ * normalizing a row that already exists: an ask filed before this rule keeps its own
+ * kind, because the additive route keeps every old ask readable and answerable.
+ */
+function creationKind(raw, purpose, creation) {
+  if (!creation) return raw.kind === undefined ? 'file' : raw.kind
+  if (APPROVAL_PURPOSES.includes(purpose)) return 'file'
+  return 'page'
+}
+
+/**
  * Validate an incoming ask registration. Returns a normalized ask body
  * (without ids or timestamps — the store adds those).
+ *
+ * `creation` applies the page-only filing rule. The daemon's POST route passes it;
+ * nothing else should, because everything else is re-validating an existing ask.
  */
-export function validateAsk(raw) {
+export function validateAsk(raw, { creation = false } = {}) {
   if (!isPlainObject(raw)) throw new ValidationError('allowed: ask object')
   const errors = []
   let firstPath
@@ -373,8 +398,9 @@ export function validateAsk(raw) {
     } else check(() => str(value, path, { min, max }))
   }
   const purpose = raw.purpose ?? 'blocker'
-  enumValue('kind', raw.kind ?? 'file', ASK_KINDS)
-  const isPage = (raw.kind ?? 'file') === 'page'
+  const kind = creationKind(raw, purpose, creation)
+  enumValue('kind', kind, ASK_KINDS)
+  const isPage = kind === 'page'
   if (isPage) {
     if (raw.fields !== undefined && !(Array.isArray(raw.fields) && raw.fields.length === 0)) {
       fail('fields', 'omitted for a page ask; the page is the question')
@@ -490,7 +516,7 @@ export function validateAsk(raw) {
   }
   check(() => normalizeTtl(raw.ttl_seconds))
   // Retain the full normalizer as the final authority, including cross-field rules.
-  const normalized = check(() => validateAskFirst(raw))
+  const normalized = check(() => validateAskFirst(raw, { creation }))
   if (errors.length) {
     const error = new ValidationError(errors.join('\n'))
     error.path = firstPath
@@ -499,17 +525,31 @@ export function validateAsk(raw) {
   return normalized
 }
 
-function validateAskFirst(raw) {
+function validateAskFirst(raw, { creation = false } = {}) {
   if (!isPlainObject(raw)) throw new ValidationError('ask must be an object')
 
-  const kind = str(raw.kind ?? 'file', 'kind')
-  if (!ASK_KINDS.includes(kind)) {
-    throw new ValidationError(`must be one of ${ASK_KINDS.join(', ')}`, 'kind')
-  }
+  const suppliedKind = raw.kind === undefined ? undefined : str(raw.kind, 'kind')
 
   const purpose = str(raw.purpose ?? 'blocker', 'purpose')
   if (!ASK_PURPOSES.includes(purpose)) {
     throw new ValidationError(`must be one of ${ASK_PURPOSES.join(', ')}`, 'purpose')
+  }
+
+  const kind = creationKind(raw, purpose, creation)
+  if (!ASK_KINDS.includes(kind)) {
+    throw new ValidationError(`must be one of ${ASK_KINDS.join(', ')}`, 'kind')
+  }
+  if (creation) {
+    if (APPROVAL_PURPOSES.includes(purpose)) {
+      if (suppliedKind !== undefined && suppliedKind !== 'file') {
+        throw new ValidationError('an approval ask is answered on the verdict form it generates, not on a page; remove kind', 'kind')
+      }
+    } else if (suppliedKind !== undefined && suppliedKind !== 'page') {
+      throw new ValidationError(
+        'every ask you file is a page: remove kind and fields and file it again. The tool returns a page directory to edit, and marking it ready puts it in the operator queue — the page is the question.',
+        'kind',
+      )
+    }
   }
 
   if (raw.level !== undefined && !LEVELS.includes(raw.level)) {
@@ -565,7 +605,7 @@ function validateAskFirst(raw) {
   // origin (workspace, repo, cwd) for grouping, so old clients keep working.
   const project = optionalStr(raw.project, 'project', { max: 64 })
 
-  const isPageAsk = (raw.kind ?? 'file') === 'page'
+  const isPageAsk = kind === 'page'
   const inputFields = APPROVAL_PURPOSES.includes(purpose)
     ? approvalFields(purpose)
     : (isPageAsk ? [] : raw.fields)
@@ -715,6 +755,8 @@ export function validateUpdate(ask, patch) {
     throw new ValidationError('this ask predates the filing gate; include tried and only_you in the update')
   }
 
+  // The row being revised may predate the page-only filing rule; a revision must be
+  // able to reach a shape that row could have been filed with, so this is not a filing.
   const merged = validateAsk({
     kind: ask.kind,
     purpose: ask.purpose,

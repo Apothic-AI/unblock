@@ -79,16 +79,25 @@ async function json(base, pathname, options = {}) {
   })
   return { response, body: await response.json() }
 }
+// C5: every ask filed now is a page, and a page is the question. These tests are
+// about an ask's LIFECYCLE — who owns it, when a sweep closes it, where an answer is
+// routed — so each one files a page and marks it ready, which is exactly the open ask
+// it managed before the shape changed. Nothing here asserts a field answer.
 const decision = (title, extra = {}) => ({
-  kind: 'file', purpose: 'decision', title, why: `The lane needs a call on ${title}.`,
+  kind: 'page', purpose: 'decision', title, why: `The lane needs a call on ${title}.`,
   only_you: 'judgment', tried: ['The spec and past steers do not settle this.'],
-  fields: [{ name: 'answer', type: 'text', label: 'Answer', required: true, recommend: { value: 'Keep it short', why: 'Matches the other tabs.' } }],
   ...extra,
 })
+async function publish(base, ticket) {
+  const res = await json(base, `/api/asks/${ticket}/update`, { method: 'POST', body: JSON.stringify({ ready: true }) })
+  return res.body.ask ?? res.body
+}
 async function file(base, ask, origin) {
   const res = await json(base, '/api/asks', { method: 'POST', body: JSON.stringify({ ask, origin }) })
   assert.equal(res.response.status, 201, JSON.stringify(res.body))
-  return res.body
+  // A page is filed as a draft while its author writes it; there is no author here, so
+  // the starter page is the question and the ask goes straight into the queue.
+  return res.body.status === 'draft' ? publish(base, res.body.ticket) : res.body
 }
 const get = async (base, ticket) => (await json(base, `/api/asks/${ticket}`)).body
 const webQueue = async (base) => (await json(base, '/api/asks?profile=*')).body.asks
@@ -130,6 +139,14 @@ function cliCommand(args, input, extra = {}) {
   })
 }
 async function cliList(...args) { return (await cliCommand(['list', ...args])).asks }
+// The CLI's `file` leaves a page in draft, because the agent is expected to author it.
+// A fixture that only needs an open ask publishes it in the next call.
+async function cliFile(args, input, extra = {}) {
+  const filed = await cliCommand(args, input, extra)
+  if (filed.status !== 'draft') return filed
+  const { ask } = await cliCommand(['update', filed.ticket, '-'], JSON.stringify({ ready: true }))
+  return ask
+}
 // A process that stays alive until the test tells it to exit.
 function sleeper() {
   const child = spawn(process.execPath, ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0))'], { stdio: ['pipe', 'ignore', 'ignore'] })
@@ -157,7 +174,7 @@ function queueEvents(base) {
       }
     } catch { /* aborted */ }
   })()
-  return { counts, stop: async () => { controller.abort(); await done } }
+  return { counts, stop: async () => { controller.abort(); await Promise.race([done, wait(2000)]) } }
 }
 
 test('done scenario: an ask filed from a short-lived process closes on the next sweep after it exits and leaves list and queue', async () => {
@@ -172,6 +189,9 @@ test('done scenario: an ask filed from a short-lived process closes on the next 
     "import { spawnSync } from 'node:child_process'",
     'const [node, cli, askFile] = process.argv.slice(2)',
     "const run = spawnSync('/bin/sh', ['-c', '\"$0\" \"$1\" file --json \"$2\"; true', node, cli, askFile], { encoding: 'utf8', env: process.env })",
+    // The ask is a page, and the CLI leaves a page in draft: publishing it is the step
+    // the agent would take, and this test is about the ask's lifecycle after that.
+    "if (run.status === 0) spawnSync(node, [cli, 'update', JSON.parse(run.stdout).ticket, '-'], { input: JSON.stringify({ ready: true }), encoding: 'utf8', env: process.env })",
     "process.stdout.write(JSON.stringify({ status: run.status, stdout: run.stdout, stderr: run.stderr }) + '\\n')",
     'process.stdin.resume()',
     "process.stdin.on('end', () => process.exit(0))",
@@ -255,6 +275,7 @@ test('SSH-origin asks outlive their transport, including explicit PID bodies', a
     const { spawnSync } = require('node:child_process')
     const [node, cli, askFile] = process.argv.slice(1)
     const run = spawnSync(node, [cli, 'file', '--json', askFile], { encoding: 'utf8' })
+    if (run.status === 0) spawnSync(node, [cli, 'update', JSON.parse(run.stdout).ticket, '-'], { input: JSON.stringify({ ready: true }), encoding: 'utf8' })
     process.stdout.write(JSON.stringify({ status: run.status, stdout: run.stdout, stderr: run.stderr }) + '\\n')
     process.stdin.resume()
     process.stdin.on('end', () => process.exit(0))
@@ -322,13 +343,13 @@ test('only verified pane agents own lifecycle; overrides work and SSH keep relin
   const seat = sleeper()
   paneMember('w5H:pOwner', seat.pid)
   try {
-    const ask = await cliCommand(['file', '-'], JSON.stringify(decision('Choose the local report title')), {
+    const ask = await cliFile(['file', '-'], JSON.stringify(decision('Choose the local report title')), {
       HERDR_PANE_ID: 'w5H:pOwner', UNBLOCK_AGENT: 'codex', UNBLOCK_ORIGIN_PID: String(seat.pid),
     })
     assert.equal(ask.origin.pid, seat.pid, 'the explicit override selects the verified agent, not the CLI parent')
     assert.equal(ask.origin.pid_verified, true)
     assert.ok(ask.origin.pid_start)
-    const noPid = await cliCommand(['file', '-', '--origin', 'remote-review'], JSON.stringify({
+    const noPid = await cliFile(['file', '-', '--origin', 'remote-review'], JSON.stringify({
       ask: decision('Choose the lane report title'), origin: { pane_id: 'w5H:pOwner', pid: seat.pid },
     }), { UNBLOCK_ORIGIN_PID: '1' })
     assert.equal(noPid.origin.pid, undefined, 'PID 1 disables tracking even for an explicit body')
@@ -377,7 +398,7 @@ test('a live origin stays; another process can claim an ask with keep', async ()
     paneMember('w5H:pT3', seat.pid)
     const live = await file(base, decision('Order the nav tabs'), { agent: 'claude', pane_id: 'w5H:pT3', pid: process.pid })
     assert.equal(live.origin.pid, process.pid)
-    const claimed = await cliCommand(['file', '-'], JSON.stringify(decision('Name the review lane')), {
+    const claimed = await cliFile(['file', '-'], JSON.stringify(decision('Name the review lane')), {
       UNBLOCK_AGENT: 'codex', HERDR_PANE_ID: 'w5H:pT3', UNBLOCK_ORIGIN_PID: String(seat.pid),
     })
     assert.equal(claimed.origin.pid, seat.pid)

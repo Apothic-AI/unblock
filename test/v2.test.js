@@ -54,46 +54,6 @@ function cli(...args) { return new Promise((resolve, reject) => {
 
 test.before(async () => { daemon = await startDaemon({ port: 0 }) })
 test.after(async () => { await daemon.close(); rmSync(state, { recursive: true, force: true }) })
-
-test('filing validation and generated fields through HTTP', async () => {
-  for (const [ask, match] of [
-    [{ ...shape('consent'), plan: undefined }, /plan/],
-    [{ ...shape('consent'), plan: { ...plan, steps: ['Click Sign out'] } }, /stay Alex's own click/],
-    [{ ...shape('consent'), plan: { ...plan, start_url: 'https://accounts.google.com/settings/new', site: 'accounts.google.com' } }, /stay Alex's own click/],
-    [{ ...shape('consent'), plan: { ...plan, site: 'other.com' } }, /must match/],
-    [{ ...shape('consent'), fields: [{ name: 'x', type: 'text' }] }, /fields/],
-    [{ ...base, title: `Block ${++number}`, only_you: 'their_account', fields: [{ name: 'ok', type: 'confirm' }], links: [{ url: 'https://example.com/settings/new' }] }, /consent_blocked_by/],
-    [{ ...shape('spend'), spend: { ...spend, currency: 'eur' } }, /usd/],
-    [{ ...shape('spend'), spend: { ...spend, cap_cents: 1499 } }, /cap/],
-    [{ ...shape('spend'), spend: { ...spend, amount_cents: 50001, cap_cents: 50001 } }, /50000/],
-  ]) { const response = await post('/api/asks', { ask }); assert.equal(response.status, 400, JSON.stringify(response.json)); assert.match(response.json.error, match) }
-  const blocker = await create({ ...base, title: `Block ${++number}`, only_you: 'their_account', consent_blocked_by: 'sign_in', fields: [{ name: 'ok', type: 'confirm' }], links: [{ url: 'https://example.com/settings/new' }] })
-  assert.equal(blocker.consent_blocked_by, 'sign_in')
-  for (const [key, value] of [['item', '-merchant-name=Evil'], ['item', 'One,quantity:50'], ['vendor', '--include'], ['vendor', 'Acme:other']]) {
-    const invalidSpend = await post('/api/asks', { ask: { ...shape('spend'), spend: { ...spend, [key]: value } } })
-    assert.equal(invalidSpend.status, 400)
-    assert.equal(invalidSpend.json.path, `spend.${key}`)
-  }
-  for (const purpose of ['consent', 'spend', 'message']) {
-    const ask = await create(shape(purpose))
-    assert.equal(ask.revision, 1)
-    assert.deepEqual(ask.fields.map((f) => f.name), purpose === 'message' ? ['verdict', 'edited_text'] : ['verdict', 'note'])
-    assert.deepEqual(ask.fields[0].choices.map((c) => c.value), purpose === 'consent' ? ['approve', 'self', 'no'] : ['approve', 'no'])
-    const expected = {
-      consent: [{ name: 'verdict', type: 'choice', label: 'Your call', required: true, must_decide: true, choices: [
-        { value: 'approve', label: 'Approve: do it for me' }, { value: 'self', label: "I'll do it myself" }, { value: 'no', label: 'No' },
-      ] }, { name: 'note', type: 'text', label: 'Anything to change in the plan', required: false }],
-      spend: [{ name: 'verdict', type: 'choice', label: 'Pay this?', required: true, must_decide: true, choices: [
-        { value: 'approve', label: 'Approve payment' }, { value: 'no', label: 'No' },
-      ] }, { name: 'note', type: 'text', label: 'Note', required: false }],
-      message: [{ name: 'verdict', type: 'choice', label: 'Send it?', required: true, must_decide: true, choices: [
-        { value: 'approve', label: 'Approve and send' }, { value: 'no', label: 'No' },
-      ] }, { name: 'edited_text', type: 'text', multiline: true, label: 'Your edit', required: false }],
-    }
-    assert.deepEqual(ask.fields, expected[purpose])
-  }
-})
-
 test('human-only, strict verdict, revision, immutable answered ask', async () => {
   const ask = await create(shape('consent'))
   const path = `/api/asks/${ask.ticket}`
@@ -325,24 +285,6 @@ test('field edits on a legacy ask: the fields still read, an update cannot chang
   assert.equal(answered.status, 200, JSON.stringify(answered.json))
   assert.equal(answered.json.ask.status, 'answered', 'and it is still answerable')
 })
-
-test('revision two validates step indexes and option descriptions', async () => {
-  const ask = { ...base, title: `Step ${++number}`, only_you: 'message', steps: ['Open the page'],
-    fields: [{ name: 'result', type: 'text', label: 'Result', step: 2 }] }
-  const invalid = await post('/api/asks', { ask })
-  assert.equal(invalid.status, 400)
-  assert.equal(invalid.json.path, 'fields[0].step')
-  const valid = await create({ ...ask, title: `Step ${++number}`, fields: [{ ...ask.fields[0], step: 1 }] })
-  const update = await post(`/api/asks/${valid.ticket}/update`, { steps: [] })
-  assert.equal(update.status, 400)
-  assert.equal(update.json.path, 'fields[0].step')
-  const question = { kind: 'file', purpose: 'question', title: `Question ${++number}`, why: 'Choose how to proceed.',
-    fields: [{ name: 'pick', type: 'choice', label: 'Pick one', choices: [{ value: 'a', label: 'A', description: 'x'.repeat(201) }, { value: 'b', label: 'B' }] }] }
-  const badDescription = await post('/api/asks', { ask: question })
-  assert.equal(badDescription.status, 400)
-  assert.equal(badDescription.json.path, 'fields[0].choices[0].description')
-})
-
 test('revision two queue order prioritizes parked, blocked work, age', async () => {
   const requests = [
     { ticket: 'old', created_at: 1, blocks: undefined, gating: false },
@@ -352,19 +294,4 @@ test('revision two queue order prioritizes parked, blocked work, age', async () 
   ]
   const { sortAsks } = await import('../src/queue-model.js')
   assert.deepEqual(sortAsks(requests).map(({ ticket }) => ticket), ['parked', 'middle', 'busy', 'old'])
-})
-
-test('question recommendations validate choice membership at HTTP boundary', async () => {
-  const ask = { kind: 'file', purpose: 'question', title: `Recommended question ${++number}`, why: 'Choose a deployment format.',
-    fields: [
-      { name: 'mode', type: 'choice', label: 'Format', choices: [{ value: 'compact', label: 'Compact' }, { value: 'full', label: 'Full' }],
-        recommend: { value: 'compact', why: 'It is easier to read' } },
-      { name: 'other', type: 'text', label: 'Other answer', required: false, recommend: { value: 'Another approach', why: 'If neither fits' } },
-    ] }
-  const accepted = await create(ask)
-  assert.deepEqual(accepted.fields.map((field) => field.recommend), ask.fields.map((field) => field.recommend))
-  const invalid = await post('/api/asks', { ask: { ...ask, title: `Invalid recommendation ${++number}`,
-    fields: [{ ...ask.fields[0], recommend: { value: 'unknown', why: 'Not a declared option' } }] } })
-  assert.equal(invalid.status, 400)
-  assert.equal(invalid.json.path, 'fields[0].recommend.value')
 })
