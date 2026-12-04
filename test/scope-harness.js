@@ -125,11 +125,15 @@ export async function startScopeHarness(initial) {
 
   async function close() {
     for (const handle of streams) handle.close()
+    // daemon.close() joins every process the daemon started before it resolves: the answerer children it spawned and
+    // the lane-post it fires without awaiting (see stop() in src/explainer-answerer.js). So when this returns, nothing
+    // it started is still writing under temp.
     await daemon.close()
-    // The answerer is a child process: closing the daemon does not join it, so it can still be
-    // creating files under temp when this runs. `force` only suppresses ENOENT, so without the
-    // retries a teardown that races its own writer throws ENOTEMPTY under load.
-    rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    // No retries, on purpose. A retry cannot outlast a writer: it loses the same race with a longer fuse, and it hides
+    // the failure class that matters — removing a directory still in use corrupts whatever else is running, which is
+    // why this ENOTEMPTY used to land on a different test each run. A throw here means the daemon failed to join
+    // something; fix that (swarm-rsw3).
+    rmSync(temp, { recursive: true, force: true })
   }
 
   return { request, stream, until, paneLines, writeScope, bearer, close, restart, get port() { return daemon.port } }

@@ -125,9 +125,22 @@ function killGroup(child) {
 export function createAnswerer({ readScope, writeAnswer, liveItems, stampThread = () => {}, noteOf = () => undefined, log = console.error }) {
   const queue = []
   const running = new Set()
-  const children = new Set()
+  // Every process and promise this module starts that can still touch a file, so stop() can wait for the work to
+  // finish instead of guessing how long it takes. `children` maps each spawned answerer to a promise for its own exit.
+  const children = new Map()
+  const helpers = new Set()
+  const runs = new Set()
   let active = 0
   let stopped = false
+
+  // A helper is a process fired without an await — `postOwner` is deliberately not awaited, so a slow lane-post never
+  // holds the answer queue. Recording it keeps that decision from also meaning "stop() does not know it is running".
+  function track(promise) {
+    const settled = Promise.resolve(promise).then(() => {}, () => {})
+    helpers.add(settled)
+    settled.then(() => helpers.delete(settled))
+    return promise
+  }
 
   function pump() {
     if (stopped) return
@@ -140,7 +153,9 @@ export function createAnswerer({ readScope, writeAnswer, liveItems, stampThread 
       i--
       running.add(key)
       active++
-      run(job).finally(() => { running.delete(key); active--; pump() }).catch((error) => log(`unblock: explainer run failed: ${error.message}`))
+      const started = run(job)
+      runs.add(started)
+      started.finally(() => { runs.delete(started); running.delete(key); active--; pump() }).catch((error) => log(`unblock: explainer run failed: ${error.message}`))
     }
   }
 
@@ -308,7 +323,8 @@ export function createAnswerer({ readScope, writeAnswer, liveItems, stampThread 
         return
       }
       item({ status: 'thinking' })
-      children.add(child)
+      // Its own exit event, not a timer: stop() waits for this, and nothing else can say the process is gone.
+      children.set(child, new Promise((resolve) => child.once('close', resolve)))
       child.once('close', () => children.delete(child))
       timer = setTimeout(() => {
         killGroup(child)
@@ -395,7 +411,7 @@ export function createAnswerer({ readScope, writeAnswer, liveItems, stampThread 
       }
       // The slot frees once the answer is saved; a slow lane-post never holds the queue.
       if (!stopped) {
-        try { postOwner(scope, thread, outcome).catch((error) => { if (!stopped) log(`unblock: lane-post failed: ${error.message}`) }) } catch (error) { log(`unblock: lane-post failed: ${error.message}`) }
+        try { track(postOwner(scope, thread, outcome)).catch((error) => { if (!stopped) log(`unblock: lane-post failed: ${error.message}`) }) } catch (error) { log(`unblock: lane-post failed: ${error.message}`) }
       }
     }
     if (!scope || !thread) return settle({ text: `Couldn't answer: sent to ${pane}`, handoff: true, reason: 'fail' })
@@ -426,10 +442,19 @@ export function createAnswerer({ readScope, writeAnswer, liveItems, stampThread 
     })
   }
 
-  function stop() {
+  // Closing is an ordering, not a delay: stop new work, kill what is running, then wait for each child to report its
+  // own exit and for the runs and helpers still in flight. When this resolves nothing this module started is still
+  // writing — which is what lets the caller remove the directory those processes were writing into. Retrying the
+  // removal instead only loses the same race with a longer fuse, and removing a directory still in use damages
+  // whatever else is running (swarm-rsw3).
+  async function stop() {
     stopped = true
     queue.length = 0
-    for (const child of children) killGroup(child)
+    const exiting = [...children.values()]
+    for (const child of children.keys()) killGroup(child)
+    await Promise.all(exiting)
+    await Promise.allSettled([...runs])
+    await Promise.allSettled([...helpers])
   }
 
   return { enqueue, stop }

@@ -34,13 +34,18 @@
  *   here, in that commit, together. Never lower FLOOR to make a red run pass —
  *   the floor counts tests, it does not count passes, and the four known
  *   `dompurify` web reds plus the live-items flake are expected to be red.
+ *
+ * WHY 511 (2026-12-04)
+ *   The two deterministic teardown fixtures in `test/scope-teardown.test.js` (swarm-rsw3) add two
+ *   test blocks to the 509 the suite reported before them. A fixture that proves an ordering must
+ *   be counted like any other test, or it can be dropped in a refactor and the flake returns.
  */
 import { spawn } from 'node:child_process'
 import { readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
-const FLOOR = 502
+const FLOOR = 511
 const root = fileURLToPath(new URL('..', import.meta.url))
 const files = readdirSync(join(root, 'test')).filter((name) => name.endsWith('.test.js')).sort()
 

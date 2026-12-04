@@ -679,3 +679,43 @@ append an entry after landing a change. A few lines per entry, not an essay.
   tell", so a failed page would blame the outer terminal when herdr is the thing refusing to
   forward images — the one direction this helper exists to get right.
 
+### 2026-12-04 — Teardown joins the processes it started instead of retrying a removal (swarm-rsw3)
+
+- **Problem:** the scope harness's `close()` threw `ENOTEMPTY: directory not empty, rmdir
+  '/tmp/.../unblock-scope-XXXXXX'` in about 2 of 8 full parallel runs, and the failing TEST moved
+  between runs (`explainer-answer.test.js:210` and `:347` were both seen) while the error did not.
+  `close()` already retried the `rmSync` — 5 x 50 ms — which cannot help: a retry loses the same
+  race with a longer fuse, and removing a directory that is still in use is what makes the damage
+  land on whichever test is nearby.
+- **Cause, measured:** the daemon did not join the processes it started. `scopeRoutes.close()`
+  called `answerer.stop()`, which SIGTERMed the answerer children and returned — it never awaited
+  an exit — and `postOwner`'s lane-post is deliberately fired without an await. So `daemon.close()`
+  resolved, the harness removed the temp root, and a child was still writing into it (the test stub
+  writes `runs/*.json`; the lane-post stub appends its log). The same defect also surfaced as an
+  uncaught `database is not open` (`ERR_INVALID_STATE`) from `firstText -> stampThread ->
+  Store.scopeNotes` in `explainer-answerer.js`: a child's stdout arrived after `store.close()`.
+  Observed once in 12 unmodified full runs, in a run whose quiet-tree ENOTEMPTY count was 0/12.
+- **Change:** `createAnswerer` now records, for each spawned answerer, a promise for its own
+  `close` event (`children` is a Map, not a Set), records `run()` promises and fire-and-forget
+  helpers (`track(postOwner(...))`), and `stop()` is async: stop new work, kill, await every child's
+  own exit, then await the runs and helpers still in flight. `scope.js` awaits `answerer.stop()` and
+  then drains the per-slug `writes` chain before returning, so a queued scope.json rename cannot
+  land after the daemon reported closed. `test/scope-harness.js` drops `maxRetries`/`retryDelay`
+  entirely: a throw from `rmSync` now means the daemon failed to join something.
+- **Why this approach:** one authority — the thing that spawned a process is the thing that knows
+  when it exited. Waiting on the child's own exit event is evidence; a bigger retry constant, a
+  sleep, or a serialised test file are all the same missing measurement with a different fuse.
+  Rejected: raising the retry count/delay; making the harness poll for "no children" (the harness
+  cannot see the daemon's children); joining only the answerer and not the lane-post (that leaves
+  the second writer, which the second fixture now catches).
+- **Tested:** two deterministic fixtures in `test/scope-teardown.test.js` — an answerer that
+  ignores SIGTERM and writes into the harness temp root for 600 ms (longer than the old 250 ms
+  retry budget), and a lane-post the daemon fires and does not await. On the unmodified tree both
+  are red with the writer still alive when `close()` returned, and the first reproduces the bead's
+  exact error (`ENOTEMPTY ... rmdir '/tmp/user/1000/unblock-scope-*/writer'`). With the change both
+  are green. Full suite `node --test test/*.test.js` repeated 12 times consecutively: red set is
+  exactly the four `dompurify` web reds plus `tui-open-page`'s `package.json` byte pin, no
+  ENOTEMPTY, no `database is not open`.
+- **If reverted:** the suite goes back to a teardown that removes a directory its own child is
+  still writing, so the flake returns — and it returns as a moving failure in an innocent test,
+  which is exactly the shape the four known web reds absorb as noise.

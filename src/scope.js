@@ -1598,7 +1598,10 @@ export function createScopeRoutes({ store, webRoot, sendJson, sendText, readJson
 
   async function close() {
     closed = true
-    answerer?.stop()
+    // The responder's answerer children and its fire-and-forget lane-posts are the daemon's own processes: joining
+    // them here is what makes "closed" true, rather than a claim made while a child is still writing a scope file
+    // (swarm-rsw3).
+    await answerer?.stop()
     clearInterval(readTimer)
     for (const entry of listeners.values()) {
       clearInterval(entry.timer)
@@ -1612,6 +1615,9 @@ export function createScopeRoutes({ store, webRoot, sendJson, sendText, readJson
       job.wake?.()
     }
     while (delivering.size) await new Promise((resolve) => setTimeout(resolve, 10))
+    // An answer write is queued behind the previous write for its slug. Returning before that chain settles would let
+    // a rename land after the daemon said it was closed (swarm-rsw3).
+    while (writes.size) await Promise.allSettled([...writes.values()])
   }
 
   function keepalive() {
