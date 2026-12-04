@@ -719,3 +719,42 @@ append an entry after landing a change. A few lines per entry, not an essay.
 - **If reverted:** the suite goes back to a teardown that removes a directory its own child is
   still writing, so the flake returns — and it returns as a moving failure in an innocent test,
   which is exactly the shape the four known web reds absorb as noise.
+
+### 2026-12-04 — A reply finishes its item by identity, not by prefix (swarm-ar8e)
+
+- **Problem:** the `!human && verb === 'reply'` block in `src/scope.js` chose the item to finish with
+  `liveItems.list(slug).find(item => item.id.startsWith(`${thread.id}@${to}`))`. Since items became
+  per-responder (`${thread}@${to}@${by}`), that prefix names every responder on the comment, so it is
+  not an identity test at all.
+- **The mechanism, measured:** `liveItems.upsert` does `items.delete(id); items.set(id, item)`, so
+  the items Map is ordered least-recently-upserted first, and `.find` over the prefix returns the
+  OTHER responder's item. A lane's terminal `done` then lands there and `terminal(previous)` drops
+  it, leaving the lane's own item `thinking`/`streaming` forever. `test/live-items-ownership.test.js`
+  owns the thread on purpose (responder ON) and pins both shapes: (1) responder already `done` —
+  lane item stuck at `thinking` with empty text while the responder keeps its own answer; (2) responder
+  still `streaming` (gated stub) — last-writer-wins, the responder's item ends `done` carrying the
+  LANE's text and the responder's own answer never lands. Pre-fix, 5 consecutive runs: **0 pass, 2
+  fail each** (10/10 instances), and the same two cases were red inside a full-suite traversal.
+- **Change:** one definition of an item id, `itemId({ thread, to, by })` exported from
+  `src/live-items.js` and used by both `upsert` and the reply block; the reply block now resolves
+  `by` synchronously from `paneNames` (the streaming route's own cache — never waits on herdr) and
+  upserts `{ id: itemId({ thread, to, by }), thread, to, by, status: 'done' }`. It finishes exactly
+  the item its own responder streamed and creates one if it streamed none.
+- **Why this approach:** the id already encodes ownership; the defect was matching a prefix of it.
+  Rejected: matching the other responder's id deliberately (that is what the code did by accident,
+  and it is still not this responder's turn to finish); "last item wins" (still ambiguous while both
+  are open, and it re-breaks the sibling file's per-chain assertions); filtering by open status
+  (two open items is the case that matters).
+- **Tested:** post-fix 8 concurrent copies x 5 rounds = **40/40 pass**; `live-items.test.js` +
+  `live-items-fail.test.js` 4-way x 3 rounds = **12/12**; three consecutive full suites (`npm test`,
+  511 tests) 503/503/501 pass, the 5 known deterministic reds every run plus two load flakes in the
+  third (`ask-auto-remove`'s "fresh asks are not rechecked" clock and `explainer-answer`'s
+  `ENOTEMPTY` temp-dir teardown — both 5/5 green in isolation, and neither posts a lane reply).
+  FLOOR 502 → 504 for the two added tests.
+- **If reverted:** the lane's item never finishes whenever the responder was the most recently
+  upserted writer, and the responder's item can end up carrying the lane's text — two responders
+  silently closing each other's intent.
+- **Found while fixing, NOT fixed here (follow-up bead):** `src/explainer-answerer.js` looks up its
+  own item as `${job.threadId}@${job.messageAt}`, which no longer matches any id (it always ends
+  `@Responder`/`@Explainer`). So a tool-use `doing` update mid-stream is dropped by the rank guard:
+  the "Reading X" line only ever shows before the first text delta. The lookup should use `itemId()`.

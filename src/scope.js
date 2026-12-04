@@ -12,7 +12,7 @@ import { normalizeAnchor, rectLabel, quoteSnippet, locateAnchor, hasEmbedFence }
 import { kindOf as registeredKindOf, kindSpec as registeredKindSpec } from './doc-kinds.js'
 import { slidesOf, migrateV1, validateScope, normalizeKpis, sectionPlain, anchorInSection, headingOf, sectionHash, nextThreadId, THREAD_ID, SECTION_ID, APPS, appOf, DOC_WHERES, MODEL_ALIAS } from './scope-doc.js'
 import { createAnswerer } from './explainer-answerer.js'
-import { createLiveItems, MAX_TEXT } from './live-items.js'
+import { createLiveItems, itemId, MAX_TEXT } from './live-items.js'
 import { handleScopeTelemetry } from './scope-telemetry.js'
 
 // Writing docs retain the upstream draft kind's comment and approval policy.
@@ -1463,8 +1463,14 @@ export function createScopeRoutes({ store, webRoot, sendJson, sendText, readJson
       const to = [...thread.messages].reverse().find(message => message.from === 'alex')?.at
       // Never wait on herdr here: the turn's item already names the lane; a reply with no item uses the cached name or the pane.
       if (to) {
-        const existing = liveItems.list(slug).find((item) => item.id.startsWith(`${thread.id}@${to}`))
-        liveItems.upsert(slug, { ...(existing ? { id: existing.id } : {}), thread: thread.id, to, ...(existing ? {} : { by: paneNames.get(scope.pane)?.name ?? scope.pane }), status: 'done', doing: null, text: thread.messages.at(-1).text })
+        // Finish the item THIS responder streamed, by identity. A prefix match on `${thread}@${to}`
+        // cannot tell two responders on one comment apart — a lane and the responder answerer both
+        // own an item there — and `.find` over the items Map returned whichever id was upserted
+        // first. A lane's terminal `done` could then land on the responder's already-terminal item
+        // and be dropped by liveItems.upsert's terminal guard, leaving the lane's own item
+        // streaming forever (swarm-ar8e, measured in test/live-items-ownership.test.js).
+        const by = paneNames.get(scope.pane)?.name ?? scope.pane
+        liveItems.upsert(slug, { id: itemId({ thread: thread.id, to, by }), thread: thread.id, to, by, status: 'done', doing: null, text: thread.messages.at(-1).text })
       }
     }
     if (noteData) {
