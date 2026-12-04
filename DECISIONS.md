@@ -797,3 +797,90 @@ append an entry after landing a change. A few lines per entry, not an essay.
   `itemId()`; it works today and is the next copy that can drift. `src/scope.js:471` matches by
   prefix (`startsWith`) deliberately — a refused reply fails every open item on the comment — and
   says so in place. `e2e/scope-stub.mjs:84` composes `${thread}@${to}` without the `by` suffix.
+
+### 2026-12-04 — A test that hangs in its after-hooks is invisible to every timeout it declares (swarm-px6q)
+
+- **Problem:** `test/mcp-http.test.js` sat in `ep_poll` at 0% CPU for 13+ minutes inside a full
+  traversal while its own `{ timeout: 20000 }` never fired: the body green in ~1.8 s, no failing
+  assertion, no stack, the process simply never exited. Three other lanes hit the same shape
+  (one at 120 s) before this was fixed.
+- **The generalisable sentence, which is the point of this entry:** node's test timeout bounds the
+  BODY, not the DRAIN. A file that hangs in an after-hook is invisible to every timeout it
+  declares — so the suite reports a hang with nothing wrong in it, and the only visible fact is
+  that the process never exits.
+- **Mechanism, measured** (8 copies of the file at once; 1 of 32 hung; full capture in
+  `/tmp/mcp-hang3.3usU0p/r4c8.hang.txt`):
+  1. The body passed in 1775 ms.
+  2. The first of three `t.after` hooks ran `await daemon.close()` and then `rmSync(state)`, and the
+     `rmSync` threw `ENOTEMPTY`. The entry that survived was
+     `unblock-mcp-http-Dfj5u4/pane-hooks.log` containing `pane watcher poll failed` — written by the
+     detached `hooks/pane-wake.js` that `watcher()` had spawned (`detached`, `stdio: 'ignore'`,
+     `unref`'d, so it belongs to no process's teardown) into the directory `rmSync` was walking.
+     `log()` re-created the state directory to write it.
+  3. node:test stops running a test's remaining after hooks as soon as one throws (measured
+     separately: three hooks, the second threw, the third never ran), so the next
+     `t.after(() => child.kill())` never ran at all.
+  4. The still-live `node src/mcp.js` child (pid 1828122 at capture, 20 s after the hook failed)
+     kept its three stdio pipes open. The file process sat at `wchan=ep_poll`, 6 threads, 0.2% CPU,
+     with that child still attached, and no timeout left to fire. The handle is a CHILD that never
+     exits, not a socket: `ls -l /proc/<file pid>/fd` showed the daemon's sockets already closed and
+     the child's pipes still open.
+- **Change:** (i) `test/helpers/bounded.mjs` — `within(label, ms, work)` and
+  `joinChild(child, { label, ms })`: signal, await the child's own `exit`, escalate once to SIGKILL,
+  otherwise fail naming the pid; every await in a teardown gets a deadline. (ii)
+  `mcp-http.test.js`'s three `t.after` hooks become ONE ordered hook — join the child, close the
+  readline, `within('daemon.close()', 10 s, …)`, then the removal — with each step inside
+  `try/finally`, so no single failure can skip the join. (iii) `hooks/lib.js`'s `log()` no longer
+  `mkdirSync`s the state directory: a logging call must not resurrect a directory that teardown
+  removed (the same write would undo the daemon's own state-dir-gone exit, swarm-80z).
+- **Why this approach:** what was missing was a join, so the fix joins. Rejected: an outer
+  `timeout` around every suite invocation (bounds the suffering, names no handle — that is the
+  interim mitigation, not the fix); a retry loop around `rmSync` (a retry cannot fix a hang, it
+  only burns the outer bound, and it would still leave the child alive); keeping three hooks in a
+  "better" order (a throw still skips the rest — the skip IS the defect); `--test-force-exit` on
+  `npm test` (it would let any other file's leaked handle exit silently, hiding this class instead
+  of failing it, so it stays out); raising the body timeout (the body was green and fast; the hang
+  was never in it).
+- **Tested:** (a) the helpers themselves: `within('daemon.close()', 300, never)` fails at 300 ms
+  naming `daemon.close()`; `joinChild` reaps a SIGTERM-honouring child in 0 ms and a
+  SIGTERM-ignoring child at 404 ms for `ms: 400` via SIGKILL — the escalation is bounded, not a
+  hope. (b) 8 concurrent copies × 4 rounds = **32/32 green** (pre-fix 31/32, the 32nd the hang
+  captured above). (c) **two full traversals at once**: both completed, 514 tests, mcp-http 649 ms
+  and 764 ms, 0 `ENOTEMPTY`, 0 orphan `src/mcp.js`; the same experiment on HEAD's tree that day also
+  completed (mcp-http 1394 ms) — the hang is intermittent under load, not deterministic, which is
+  exactly why the evidence here is process state and wall time rather than a green run. (d) **three
+  consecutive solo traversals** after the fix: 53.4 s / 52.9 s / 52.8 s, 514 tests, 506 pass, the
+  same five known reds each time, mcp-http 432/864/328 ms, 0 `ENOTEMPTY`, 0 `hookFailed`, 0 live
+  `src/mcp.js` afterwards, and the `unblock-mcp-http-*` scratch count unchanged (68 → 68). (e) the
+  file alone: 552/554/567 ms, against 425 ms before the join existed (cost: joining the child
+  properly instead of orphaning it).
+- **Separate from swarm-rsw3, and it does not interact:** rsw3 made `close()` join the children the
+  daemon itself spawned, inside `src/scope.js`; this file passed alone in 310 ms throughout, and
+  the child in this hang is one the TEST spawned, not one `close()` owns. rsw3's `writeRecursive`/
+  `answerer.stop()` path is untouched here.
+- **If reverted:** the drain goes back to three hooks where the first one's failure silently
+  cancels the child kill, so a single `ENOTEMPTY` (or any other throw in that hook) turns the file
+  into a process that never exits, with the whole traversal waiting behind it and no timeout able
+  to report it. And `log()` would keep resurrecting a removed state directory, which is the trigger.
+- **Found while measuring, NOT fixed here (follow-up bead):** in one run of two traversals at once,
+  BOTH traversals stalled for 20+ minutes on `test/ask-auto-remove.test.js` (file process in
+  `ep_poll`, its `sleeper()` child `node -e 'process.stdin.resume(); …'` alive the whole time, no
+  test result ever emitted). Two concurrent copies of that file alone pass (10/10 each), and a
+  re-run of two concurrent traversals on both trees completed, so it is load-triggered and not
+  reproduced. It is the same generalisable class — a live child at teardown that no timeout covers
+  — in a different fixture, and it needs its own bead rather than a change here.
+
+### 2026-12-04 — The suite's count floor could not run at all (bad merge of swarm-ar8e)
+
+- **Problem:** `scripts/suite-floor.mjs` declared `const FLOOR` twice — `511` (with the "WHY 511"
+  paragraph that explains it) and a stale `504` from swarm-ar8e. That is a SyntaxError, so
+  `npm run test:floor` failed before running a single test and the 502-test floor it exists to
+  enforce has not actually been checked since those two merges landed.
+- **Change:** one declaration, `const FLOOR = 511`, with a comment saying why there is only one.
+- **Why this approach:** 511 is the value the prose in the file and the `swarm-rsw3` entry both
+  describe; 504 is the value ar8e raised the floor to before rsw3 added two tests on top. Lowering
+  it to 504 would silently allow seven tests to disappear.
+- **Tested:** `node --check scripts/suite-floor.mjs` passes, `npm run test:floor` reports
+  `tests 514 (floor 511)`; the suite's own count is 514 in every traversal measured on 2026-12-04.
+- **If reverted:** the floor check is a SyntaxError again — a gate that looks configured and cannot
+  run, which is worse than no gate because a gate that cannot run reads as "not applicable".

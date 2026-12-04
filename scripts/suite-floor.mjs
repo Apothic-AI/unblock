@@ -58,6 +58,13 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
 const FLOOR = 515
+
+// The floor is the number in the WHY 511 paragraph above. A bad merge of swarm-ar8e left a
+// second, stale `const FLOOR = 504` here, which is a SyntaxError, so `npm run test:floor`
+// could not run at all and the count check was silently absent (found while measuring
+// swarm-px6q). One declaration; if a retirement lowers it, change it here and in DECISIONS
+// in the same commit.
+const FLOOR = 511
 const root = fileURLToPath(new URL('..', import.meta.url))
 const files = readdirSync(join(root, 'test')).filter((name) => name.endsWith('.test.js')).sort()
 

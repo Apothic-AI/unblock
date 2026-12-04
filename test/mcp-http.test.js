@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import readline from 'node:readline'
 import { request } from 'node:http'
 import test from 'node:test'
+import { joinChild, within } from './helpers/bounded.mjs'
 
 // Real daemon + stdio boundaries: transport parity, request-scoped identity,
 // and browser-write rejection. Existing API tests cannot reach /mcp.
@@ -21,13 +22,30 @@ test('daemon MCP HTTP shares stdio tools and isolates request identity', { timeo
   process.env.UNBLOCK_PROJECT = 'daemon-project-must-not-leak'
   const { startDaemon } = await import('../src/daemon.js')
   const daemon = await startDaemon({ port: 0 })
-  t.after(async () => { await daemon.close(); rmSync(state, { recursive: true, force: true }) })
   const base = `http://127.0.0.1:${daemon.port}`
   const child = spawn(process.execPath, ['src/mcp.js'], { cwd: new URL('..', import.meta.url), env: process.env, stdio: ['pipe', 'pipe', 'pipe'] })
-  t.after(() => child.kill())
   const pending = new Map()
   const lines = readline.createInterface({ input: child.stdout })
-  t.after(() => lines.close())
+  // ONE teardown hook, ordered, and bounded at every await (swarm-px6q). node's test timeout
+  // bounds this test's BODY, not its DRAIN, so a hook that never settles is invisible to the
+  // { timeout: 20000 } above; and node:test stops running a test's remaining after hooks once
+  // one throws (measured). That was the hang: this file used three hooks — close+rmSync,
+  // child.kill, lines.close — and when the rmSync threw ENOTEMPTY (a detached pane-wake.js was
+  // still logging into the state directory) the child.kill hook never ran, so the live mcp.js
+  // child's stdio pipes held this process in ep_poll with no timeout left to fire. Join the
+  // child before removing anything it can still write to; each step runs even if the last failed.
+  t.after(async () => {
+    try {
+      await joinChild(child, { label: 'node src/mcp.js child' })
+    } finally {
+      lines.close()
+      try {
+        await within('daemon.close()', 10000, daemon.close())
+      } finally {
+        rmSync(state, { recursive: true, force: true })
+      }
+    }
+  })
   lines.on('line', (line) => {
     const message = JSON.parse(line)
     pending.get(message.id)?.(message)

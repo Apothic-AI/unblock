@@ -12,7 +12,11 @@ export const entryPath = (ticket) => join(registryDir(), `${ticket}.json`)
 /** Hook stdout is a decision channel; failures go only to the local log. */
 export function log(message) {
   try {
-    mkdirSync(stateDir(), { recursive: true })
+    // Deliberately no mkdirSync here (swarm-px6q): the state directory is owned by the daemon,
+    // and a detached pane-wake.js finishing a failed poll must not resurrect one that teardown
+    // already removed. That resurrection is what made a test's rmSync throw ENOTEMPTY mid-walk,
+    // and the same write would undo the daemon's own "my state dir is gone" exit (swarm-80z).
+    // With no directory there is nothing to log into, which is the correct outcome.
     appendFileSync(join(stateDir(), 'pane-hooks.log'), JSON.stringify({ at: new Date().toISOString(), message }) + '\n', { mode: 0o600 })
   } catch { /* logging must never block a hook */ }
 }
