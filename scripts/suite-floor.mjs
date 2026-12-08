@@ -57,7 +57,10 @@ import { readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
-const FLOOR = 519
+// MEASURED AGAIN 2026-12-08 (swarm-830g): 523 tests on the tree that adds
+// test/mcp-file-draft.test.js (519 + 4) — suite-floor printed "tests 523, pass 515, fail 5,
+// skipped 3", the five being the known reds above.
+const FLOOR = 523
 
 // The paragraph at WHY 511 records the swarm-px6q find: a bad merge of swarm-ar8e left a
 // second, stale `const FLOOR = 504` here, which is a SyntaxError, so `npm run test:floor`
@@ -65,7 +68,7 @@ const FLOOR = 519
 // (swarm-5uk3): the same defect had returned as `const FLOOR = 515` followed by
 // `const FLOOR = 511`, so `node scripts/suite-floor.mjs` died with "Identifier 'FLOOR' has
 // already been declared" and the floor had been absent for as long as that pair sat here.
-// One declaration, and it is a MEASURED count: 519 tests on the tree that adds
+// One declaration, and it is a MEASURED count. 519 was measured on the tree that adds
 // test/mcp-update-arguments.test.js (515 + 4, and the measurement agrees with the
 // arithmetic — a floor that was never measured is a guess about coverage).
 const root = fileURLToPath(new URL('..', import.meta.url))

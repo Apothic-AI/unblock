@@ -78,6 +78,11 @@ test('daemon MCP HTTP shares stdio tools and isolates request identity', { timeo
     title: 'HTTP identity test', why: 'A human must answer.', only_you: 'message', tried: ['Checked available tools.'],
   } }, identity)
   const ticket = filed.structuredContent.ticket
+  // swarm-830g: filing leaves the ask in DRAFT, and `unblock_check` lists only OPEN asks.
+  // Publish through the tool — the documented flow — so this fixture keeps testing transport
+  // parity and request-scoped identity instead of the filing default.
+  const published = await http('tools/call', { name: 'unblock_update', arguments: { ticket, ready: true } }, identity)
+  assert.equal(published.structuredContent.ask.status, 'open', 'the fixture publishes what it files')
   const peek = { name: 'unblock_peek', arguments: { ticket } }
   const httpPeek = await http('tools/call', peek, identity)
   assert.deepEqual(httpPeek, (await stdio('tools/call', peek)).result)

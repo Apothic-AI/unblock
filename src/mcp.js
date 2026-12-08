@@ -197,7 +197,7 @@ const TOOLS = [
   },
   {
     name: 'unblock_park',
-    description: 'Only for what only the human can do: their credential or sign-in, a click in their own account, spend, a message to a real person, or a product call. Clicks in a signed-in site are consent asks; signing in or out is never consent. Try the CLI, API, computer use and docs first and list those attempts in `tried`. With kind: \'page\' this parks on an agent-authored web page: the tool returns a directory to build it in, you call unblock_update ready: true when the page is done, and this call returns their submission when it arrives — you build the form, they fill it in, and this call returns their submission when it arrives (no monitor, no polling).',
+    description: 'Only for what only the human can do: their credential or sign-in, a click in their own account, spend, a message to a real person, or a product call. Clicks in a signed-in site are consent asks; signing in or out is never consent. Try the CLI, API, computer use and docs first and list those attempts in `tried`. With kind: \'page\' this files a page ask and BLOCKS until the human answers or sends it back. Because it blocks, it publishes the starter page into the human queue before it waits — you cannot author the page while the call holds, so a park\'s page is the starter page. Use unblock_file when the page needs authoring first: it leaves the ask in draft, and unblock_update {ticket, ready: true} publishes it. The answer returns from this call (no monitor, no polling).',
     inputSchema: askSchema,
   },
   {
@@ -395,18 +395,17 @@ export class McpConnection {
 
   async callTool(name, args, request, identity = process.env) {
     if (name === 'unblock_file') {
+      // Filing leaves the ask in DRAFT. A page ask is authored AFTER it is filed, so publishing
+      // here would put an unauthored starter page in the operator's queue and make the documented
+      // `unblock_update {ready:true}` step a no-op (swarm-830g). `ready` is not a filing argument:
+      // refuse it by name rather than forward a flag the daemon ignores (the swarm-5uk3 rule — an
+      // argument a caller passes is honoured or refused, never quietly discarded).
+      if (args.ready !== undefined) {
+        throw new Error('ready is not a filing argument: unblock_file leaves the page ask in draft. File it, author the page, then call unblock_update {ticket, ready: true} to publish it.')
+      }
       let ask
       try {
         ask = await createAsk(args, identity)
-        // Park BLOCKS, so it cannot leave the page it just filed in draft:
-        // nobody can author or answer it while this call waits, and the wait
-        // would run to the 24h deadline. The starter page is the question.
-        if (ask.status === 'draft') {
-          const published = await daemonFetch('/asks/' + encodeURIComponent(ask.ticket) + '/update', {
-            method: 'POST', body: JSON.stringify({ ready: true }),
-          })
-          ask = published.ask ?? published
-        }
       } catch (error) {
         if (error.status === 409 && error.data?.ticket) {
           const link = await answerLink(error.data.ticket)
@@ -428,7 +427,14 @@ export class McpConnection {
           delivery = ' Your answer will be delivered into this pane.'
         } catch { /* filed either way; unblock_check still works */ }
       }
-      return textResult(`Filed ${ask.ticket}. Keep working; call unblock_check later.${delivery}`, { ticket: ask.ticket })
+      // The tool description promises the page path, and the documented flow is file -> author ->
+      // publish. Returning only the ticket left an MCP client with no path to author, and the
+      // old sentence never mentioned the draft state the operator was about to see.
+      const page = ask.page ?? null
+      return textResult(
+        `Filed ${ask.ticket} as a DRAFT. Author ${page?.file ?? 'the page file the daemon returned'}, then call unblock_update {ticket: "${ask.ticket}", ready: true} to put it in the human's queue.${delivery}`,
+        { ticket: ask.ticket, page },
+      )
     }
 
     if (name === 'unblock_keep') {
@@ -555,6 +561,14 @@ export class McpConnection {
     }
 
     if (name === 'unblock_park') {
+      // Park BLOCKS: nobody can author or answer it while this call waits, so the starter page
+      // is the question and it must be in the queue BEFORE the wait starts. Measured before this
+      // fix (swarm-830g): park filed a draft and polled for up to 24h on a page absent from
+      // /api/asks?profile=* — a wait on a question nobody could see. The CLI park publishes in
+      // the same place (bin/unblock.js `park`); this is the same contract on the MCP surface.
+      if (args.ready !== undefined) {
+        throw new Error('ready is not a park argument: unblock_park publishes its starter page before it waits. Use unblock_file when the page needs authoring first.')
+      }
       let ask
       try {
         ask = await createAsk(args, identity)
@@ -564,6 +578,12 @@ export class McpConnection {
           error.message = `${error.message} ${link.url}`
         }
         throw error
+      }
+      if (ask.status === 'draft') {
+        const published = await daemonFetch(`/asks/${encodeURIComponent(ask.ticket)}/update`, {
+          method: 'POST', body: JSON.stringify({ ready: true }),
+        })
+        ask = published.ask ?? published
       }
       const link = await answerLink(ask.ticket)
       if (this.clientCapabilities.elicitation) {

@@ -40,7 +40,9 @@ export function renderPageTemplate({ title = 'A question from your agent', why =
     marked data-embed, and it becomes the provider's embed. If the provider is
     unsupported or the fetch fails, the link stays a plain link.
   * When the page is ready for a human, call unblock_update with ready: true. Until
-    then the ask stays in draft: not in the operator's queue and not answerable.
+    then the ask stays in draft: not in the operator's queue and not answerable. A
+    draft still shows in unblock list as a draft, so a forgotten publish is visible
+    to the operator rather than lost.
 
   Ticket: ${escapeText(ticket)}
 -->

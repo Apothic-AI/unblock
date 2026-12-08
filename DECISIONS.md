@@ -934,3 +934,47 @@ append an entry after landing a change. A few lines per entry, not an essay.
   the refusal comes from whichever callee is listening, and tells the caller a page ask "now
   asks: ." — three promises the tool makes and does not keep.
 
+### 2026-12-08 — Filing leaves a page ask in draft; park publishes before it waits (swarm-830g)
+
+- **Problem:** `unblock_file` over MCP published the page ask at filing (`src/mcp.js` called
+  POST /asks/<ticket>/update {ready:true} whenever the created ask was a draft), so an agent
+  that filed and then authored the page had already put an UNAUTHORED starter page in the
+  operator's queue, and the documented `unblock_update {ready:true}` publish step was a no-op.
+  Its comment borrowed `unblock_park`'s rationale, but park has its own path. Measured end to
+  end at c2c54d45a against a real daemon: file -> status 'open' on the next GET and present in
+  `/api/asks?profile=*`. Measured in the same probe and NOT assumed: `unblock_park` was the
+  opposite defect — it filed a draft and then blocked for up to 24h on a page absent from the
+  operator queue, so park waited on a question nobody could see or answer. `unblock list` also
+  dropped drafts entirely, which is the objection the decision had to answer.
+- **Change:** (b) from the bead. `unblock_file` deletes the auto-publish and REFUSES a `ready`
+  argument by name (the swarm-5uk3 rule: an argument a caller passes is honoured or refused,
+  never silently discarded); it now returns the page path and says the ask is a draft, naming
+  the publish call. `unblock_park` publishes its starter page BEFORE it waits, matching the
+  CLI park (`bin/unblock.js`), because a blocking call cannot let anyone author while it holds.
+  `unblock list` requests `status=open,answered,bounced,draft`, shows drafts in the default
+  band with their own state and no answer link, and prints a draft count even when it is zero
+  (a count that appears only when nonzero cannot be told from one the tool never computed).
+  `page-template.js`, `skills/unblock/SKILL.md` and `README.md` now say the same thing as the
+  code.
+- **Why this approach:** (a) would make three shipped documents wrong and delete a real feature;
+  (c) would leave one tool doing two things depending on a flag, which is the ambiguity that
+  produced the defect. Park cannot adopt file's shape (it blocks) and file cannot adopt park's
+  (the page is authored after filing), so the two tools have opposite publish points and the
+  docs now name each.
+- **Tested:** `test/mcp-file-draft.test.js` (4 blocks) drives the real daemon and the real stdio
+  server on scratch state and port 0. Measured RED on base c2c54d45a with the source reverted
+  and the fixture kept: **4 fail / 0 pass**; green after: 4/4. Arms: file leaves draft and out
+  of the default queue, then `ready:true` publishes (A1/A2); `ready` at filing is refused with
+  nothing written, positive control files without it; `unblock list` shows a draft created
+  through POST /api/asks, prints its count, and its JSON view carries it (A3); park is observed
+  OPEN in the operator queue while it is still blocked, then cancelled to end the wait (A4).
+  Wired into `test/run.sh gates` and declared merge in `test/sets.tsv`.
+- **Found while measuring, NOT fixed here:** the agent-side check still cannot see its own
+  draft — `unblock_check` / `/pending` list only `open` asks (`store.openForAgent`), so an
+  agent that forgot to publish is reminded by the operator-visible listing but not by its own
+  check call. Also `unblock_file`'s tool description carries a duplicated phrase "set kind:
+  'page' set kind: 'page'" — cosmetic, untouched.
+- **If reverted:** filing publishes before the page exists again, so an unauthored starter page
+  reaches the operator and the documented publish is a no-op; park waits on an invisible draft;
+  and a forgotten publish disappears from the only view the operator reads.
+

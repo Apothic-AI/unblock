@@ -155,8 +155,15 @@ unblock_peek   ub_7xk2m9            draft.replica = true, without consuming it
 unblock_check  ub_7xk2m9            the submission, as they sent it
 ```
 
-`unblock_update` mutates an OPEN ask through the same schema as `unblock_file`,
-so a revision can never reach a shape a fresh ask could not. It keeps the
+File leaves the ask in DRAFT: the `unblock_update ... ready: true` step above is
+what publishes it, and `unblock list` shows drafts by default with a printed draft
+count, so a forgotten publish is a visible omission rather than an invisible ask.
+`unblock park` is the exception in the other direction — it blocks, so it
+publishes its starter page before it waits; edit a page first with `unblock_file`
+when the page itself is the work.
+
+`unblock_update` mutates an open ask (or publishes a draft page) through the same schema as
+`unblock_file`, so a revision can never reach a shape a fresh ask could not. It keeps the
 ticket, the link they already have open, and the page they are reading. It no
 longer edits questions: `add_fields`, `remove_fields` and `replace_fields` are
 refused by name — by the tool, before it sends anything — because the page is

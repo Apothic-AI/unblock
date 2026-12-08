@@ -217,12 +217,17 @@ answer, and the starter page's notes box is the only required part of it.
 You do not pass HTML: the tool creates a directory for the ticket and returns its
 path, you write the page there, and the human answers on it. `unblock_park`
 holds until it arrives and returns it; `unblock_file` files it and delivers the
-answer into your pane when it comes. Neither needs a monitor of yours.
+answer into your pane when it comes. Neither needs a monitor of yours. Because a
+park call BLOCKS, it publishes the starter page into the queue before it waits —
+you cannot author the page while it holds — so use `unblock_file` when the page
+needs authoring first.
 
 **A page is a draft until you publish it.** `unblock_update {ticket, ready: true}`
 is what puts it in the human's queue; until then it is out of the queue and cannot
 be answered. If you have nothing to add to the starter page, that page is still a
-real question — publish it rather than leaving the ask where nobody sees it.
+real question — publish it rather than leaving the ask where nobody sees it. A
+draft is not hidden: `unblock list` shows it by default and prints a draft count,
+so a forgotten publish is visible to the operator as a draft rather than lost.
 
 ```json
 { "kind": "page", "purpose": "decision", "title": "Pick the rollout plan",

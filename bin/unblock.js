@@ -152,7 +152,12 @@ async function list(args) {
   const { rest, opts } = flags(args, { '--all': false, '--aside': false, '--weekly': false, '--project': true })
   if (rest.length) fail('usage: unblock list [--all] [--aside|--weekly] [--project P] [--json]')
   if (opts['--aside'] && opts['--weekly']) fail('--aside and --weekly select different bands; pick one')
-  const { asks } = await request(`/api/asks?profile=*&includeClosed=${opts['--all'] ? 'true' : 'false'}`)
+  // swarm-830g: DRAFTS ARE PART OF THE QUEUE VIEW. A page ask is filed as a draft and stays out
+  // of the operator's queue until its agent publishes it. If the listing dropped drafts, a
+  // forgotten publish would be an invisible ask rather than a visible omission — the one
+  // objection to leaving filing in draft. The daemon's default statuses are open/answered
+  // (src/daemon.js parseStatuses), so including draft has to be explicit here.
+  const { asks } = await request(`/api/asks?profile=*&includeClosed=${opts['--all'] ? 'true' : 'false'}&status=open,answered,bounced,draft`)
   const cutoff = Date.now() - 7 * 86400000
   // Three ways an open ask can be out of today's deck, and every one of them has
   // to be reachable by name. A band that cannot be listed is a place asks go to
@@ -164,8 +169,10 @@ async function list(args) {
   // set aside on purpose either. It is reachable by ticket through --aside, which is
   // where a human looks for what is parked out of the deck (swarm-28q).
   const undelivered = (ask) => ask.delivery === 'none'
+  // Open asks lead, then drafts awaiting their publish; closed ones under --all are context.
+  const rank = (ask) => ask.status === 'open' ? 0 : ask.status === 'draft' ? 1 : 2
   const shown = asks.filter((ask) =>
-    (ask.status === 'open' || (band === 'aside' && undelivered(ask)) ||
+    (ask.status === 'open' || ask.status === 'draft' || (band === 'aside' && undelivered(ask)) ||
       (opts['--all'] && ['answered', 'cancelled'].includes(ask.status) &&
         (ask.closed_at ?? ask.answered_at ?? 0) >= cutoff)) &&
     (band === 'weekly' ? ask.weekly_at != null
@@ -173,22 +180,28 @@ async function list(args) {
         : ask.set_aside_at == null && ask.weekly_at == null) &&
     (!opts['--project'] || project(ask) === opts['--project']))
     // Open asks lead; closed ones under --all are context, not work.
-    .sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1))
+    .sort((a, b) => rank(a) - rank(b))
   const weeklyCount = asks.filter((ask) => ask.status === 'open' && ask.weekly_at != null).length
+  // Project-filtered and computed over the whole queue, not just this band: a draft is not on
+  // the weekly or aside lists, but it still exists and the summary says so.
+  const draftCount = asks.filter((ask) => ask.status === 'draft' && (!opts['--project'] || project(ask) === opts['--project'])).length
   const health = await request('/api/health')
-  if (json) return output({ asks: shown.map((ask) => ({ ...safe(ask), link: stable(health, ask.ticket) })) })
+  if (json) return output({ asks: shown.map((ask) => ({ ...safe(ask), link: stable(health, ask.ticket) })), drafts: draftCount })
   const open = shown.filter((ask) => ask.status === 'open').length
   const undeliveredShown = shown.filter(undelivered).length
-  if (band === 'weekly') console.log(open ? `${open} on the weekly decide-or-drop list` : 'The weekly list is empty.')
-  else if (open) {
-    console.log(`${open} waiting on you`)
+  // The draft count prints even when it is ZERO: a count that appears only when nonzero is
+  // indistinguishable from a listing path that never computed it (swarm-830g).
+  const draftNote = draftCount ? `${draftCount} draft (not yet published)` : '0 draft'
+  if (band === 'weekly') console.log(open ? `${open} on the weekly decide-or-drop list · ${draftNote}` : `The weekly list is empty · ${draftNote}`)
+  else if (open || draftCount) {
+    console.log(`${open} waiting on you · ${draftNote}`)
     // The deck is not the whole queue; say so rather than implying it is.
     if (weeklyCount) console.log(`  ${weeklyCount} more on the weekly decide-or-drop list — unblock list --weekly`)
   }
   // Silence is the defect: a clear today's deck must still say what it is not
   // showing, or the operator reads "nothing to do" while 18 asks sit parked.
-  else if (!undeliveredShown && weeklyCount) console.log(`Nothing waiting today · ${weeklyCount} on the weekly decide-or-drop list — unblock list --weekly`)
-  else if (!undeliveredShown) console.log('Nothing is waiting on you.')
+  else if (!undeliveredShown && weeklyCount) console.log(`Nothing waiting today · ${weeklyCount} on the weekly decide-or-drop list · ${draftNote} — unblock list --weekly`)
+  else if (!undeliveredShown) console.log(`Nothing is waiting on you · ${draftNote}`)
   // An answered ask nobody was told about is the one state that used to be silent
   // everywhere; say it, and say the one command that repairs it.
   if (undeliveredShown) console.log(`${undeliveredShown} answered but never delivered — collect with unblock collect <ticket>`)
@@ -203,7 +216,10 @@ async function list(args) {
     for (const ask of group) {
       const prefix = `  ${ask.ticket}  `
       console.log(prefix + title(ask.title, Math.max(1, (process.stdout.columns || 100) - prefix.length)))
-      console.log(`             ${[ask.status === 'open' ? null : ask.status, kindWord(ask),
+      console.log(`             ${[ask.status === 'open' ? null : ask.status,
+        // A draft is OUT of the answerable queue: show its state and who owes the publish,
+        // not an answer link that would refuse (swarm-830g).
+        ask.status === 'draft' ? 'awaiting publish (unblock_update ready: true)' : null, kindWord(ask),
         ask.kind === 'park' && ask.status === 'open' ? 'agent stopped' : null,
         ask.set_aside_at ? `set aside: ${ask.set_aside_reason}` : null,
         undelivered(ask) ? `answered, never delivered: ${deliveryReasonWord(ask.delivery_reason)}` : null,
@@ -216,7 +232,8 @@ async function list(args) {
       if (ask.minutes) console.log(`             ~${ask.minutes} min`)
       if (ask.blocks) console.log(`             unblocks: ${ask.blocks}`)
       const link = stable(health, ask.ticket)
-      if (link) console.log(`             ${link}`)
+      // A draft page is not answerable yet; a link here would 404/refuse and look like a fault.
+      if (link && ask.status !== 'draft') console.log(`             ${link}`)
     }
   }
 }
