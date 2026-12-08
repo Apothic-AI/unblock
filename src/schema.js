@@ -729,14 +729,32 @@ function validateAskFirst(raw, { creation = false } = {}) {
  *
  * Returns the revised properties; the store writes them and bumps updated_at.
  */
+/**
+ * The field-edit arguments C4 removed from the update surface.
+ *
+ * ONE list, exported, because TWO layers refuse them: `validateUpdate` below, and the
+ * MCP update handler, which must refuse BEFORE it forwards (swarm-5uk3). The handler used
+ * to forward these three keys and leave the refusal to whichever daemon happened to be
+ * listening — so the caller learned the rule from a different process than the tool it
+ * called, and a callee that stopped refusing would have made the argument silent instead
+ * of refused. A second copy of this list would be a second derivation that can disagree
+ * with this one; the handler imports it instead.
+ */
+export const REMOVED_FIELD_EDITS = ['add_fields', 'remove_fields', 'replace_fields']
+
+/** The refusal sentence both layers use, naming the keys this caller actually sent. */
+export function removedFieldEditsMessage(keys) {
+  return 'field edits were removed in C4: ' + keys.join(', ') + ' cannot change an ask; the page is the form'
+}
+
 export function validateUpdate(ask, patch) {
   if (!isPlainObject(patch)) throw new ValidationError('update must be an object')
-  const removedFieldEdits = ['add_fields', 'remove_fields', 'replace_fields'].filter((key) => patch[key] !== undefined)
+  const removedFieldEdits = REMOVED_FIELD_EDITS.filter((key) => patch[key] !== undefined)
   if (removedFieldEdits.length) {
     // C4 removed FIELD EDITS: the page is the form, so a question is edited by
     // editing the page, not by mutating the ask field list. Refuse explicitly
     // rather than ignoring the keys, so an old caller cannot believe it edited.
-    throw new ValidationError('field edits were removed in C4: ' + removedFieldEdits.join(', ') + ' cannot change an ask; the page is the form', 'fields')
+    throw new ValidationError(removedFieldEditsMessage(removedFieldEdits), 'fields')
   }
   if (patch.purpose !== undefined) throw new ValidationError('purpose cannot change', 'purpose')
   const named = ['closes_on', 'level', 'title', 'why', 'steps', 'links', 'tried', 'only_you', 'plan', 'spend', 'message', 'permission', 'consent_blocked_by', 'summary', 'minutes', 'after', 'blocks'].filter(

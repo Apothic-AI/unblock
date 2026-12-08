@@ -288,10 +288,12 @@ answer: use it to decide what to ask next, never to act on.
 ticket, the open page and drafts on untouched fields. For consent, spend and
 message it takes `plan`, `spend` or `message`; changing them makes the page ask
 the human to look again. It takes `title`, `why`,
-`steps`, `links`, `tried`, `only_you` and `ready`. Field edits
+`steps`, `links`, `tried`, `only_you`, `level` and `ready`. Field edits
 (`add_fields`, `remove_fields`, `replace_fields`) were removed: the page is the
 form, so a question is reworded by editing the page, not by changing an ask's
-field list. A question that genuinely changes shape is a NEW ask — cancelling and
+field list. The tool refuses those three by name before it sends anything, and
+says nothing was written — do not treat a refusal as a partial edit. A question
+that genuinely changes shape is a NEW ask — cancelling and
 refiling costs the ticket, the open page and its drafts, so reword the page when
 you can. An ask filed before the gate existed must include `tried` and
 `only_you` in its first update.

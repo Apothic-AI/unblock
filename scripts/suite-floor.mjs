@@ -57,14 +57,17 @@ import { readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
-const FLOOR = 515
+const FLOOR = 519
 
-// The floor is the number in the WHY 511 paragraph above. A bad merge of swarm-ar8e left a
+// The paragraph at WHY 511 records the swarm-px6q find: a bad merge of swarm-ar8e left a
 // second, stale `const FLOOR = 504` here, which is a SyntaxError, so `npm run test:floor`
-// could not run at all and the count check was silently absent (found while measuring
-// swarm-px6q). One declaration; if a retirement lowers it, change it here and in DECISIONS
-// in the same commit.
-const FLOOR = 511
+// could not run at all and the count check was silently absent. MEASURED AGAIN 2026-12-08
+// (swarm-5uk3): the same defect had returned as `const FLOOR = 515` followed by
+// `const FLOOR = 511`, so `node scripts/suite-floor.mjs` died with "Identifier 'FLOOR' has
+// already been declared" and the floor had been absent for as long as that pair sat here.
+// One declaration, and it is a MEASURED count: 519 tests on the tree that adds
+// test/mcp-update-arguments.test.js (515 + 4, and the measurement agrees with the
+// arithmetic — a floor that was never measured is a guess about coverage).
 const root = fileURLToPath(new URL('..', import.meta.url))
 const files = readdirSync(join(root, 'test')).filter((name) => name.endsWith('.test.js')).sort()
 

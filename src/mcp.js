@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import readline from 'node:readline'
 
 import { daemonRoot } from './config.js'
-import { ONLY_YOU_REASONS } from './schema.js'
+import { ONLY_YOU_REASONS, REMOVED_FIELD_EDITS, removedFieldEditsMessage } from './schema.js'
 import { register, watcher } from '../hooks/lib.js'
 
 const PROTOCOL_VERSION = '2025-06-18'
@@ -452,9 +452,24 @@ export class McpConnection {
     }
 
     if (name === 'unblock_update') {
+      // swarm-5uk3: three arguments the callee REFUSES were still forwarded from here, and
+      // one the tool ADVERTISES (`ready`) was silently dropped. Both halves are the same
+      // defect the filing path already refuses by name (see createAsk): an argument a caller
+      // passes must be honoured or refused — never quietly discarded, and never forwarded so
+      // that the refusal arrives from a process the caller did not call. The list and the
+      // sentence are imported from the schema, so this guard cannot drift from the daemon's.
+      const fieldEdits = REMOVED_FIELD_EDITS.filter((key) => args[key] !== undefined)
+      if (fieldEdits.length) {
+        throw new Error(`${removedFieldEditsMessage(fieldEdits)}. Nothing was sent: edit the page and call unblock_update with ready: true, and file a NEW ask when the question itself must change.`)
+      }
       const body = await daemonFetch(`/asks/${encodeURIComponent(args.ticket)}/update`, {
         method: 'POST',
         body: JSON.stringify({
+          // swarm-5uk3: `level` was the SECOND advertised argument this handler dropped —
+          // the structural arm in test/mcp-update-arguments.test.js found it after `ready`,
+          // because it compares the tool's own inputSchema with what the callee receives
+          // instead of trusting this list to be complete.
+          level: args.level,
           title: args.title,
           why: args.why,
           steps: args.steps,
@@ -466,14 +481,21 @@ export class McpConnection {
           permission: args.permission,
           plan: args.plan, spend: args.spend, message: args.message,
           consent_blocked_by: args.consent_blocked_by,
-          add_fields: args.add_fields,
-          remove_fields: args.remove_fields,
-          replace_fields: args.replace_fields,
+          // The draft -> ready transition. Advertised in this tool's own inputSchema and
+          // required by every page-ask instruction in the docs; it was missing here, so
+          // `unblock_update ready: true` over MCP answered "nothing to update" and a page
+          // ask could never be published through the surface agents actually use.
+          ready: args.ready,
         }),
       })
-      const names = body.ask.fields.map((field) => field.name).join(', ')
+      // A page ask has NO field list — the page is the question — so the old sentence read
+      // "it now asks: ." for every ask a client may now file. Say what is true of the shape
+      // that came back instead of naming an empty list (and do not assume `fields` exists).
+      const names = (body.ask.fields ?? []).map((field) => field.name).join(', ')
       return textResult(
-        `Updated ${body.ask.ticket}; it now asks: ${names}. Their page picks it up on its own — do not re-park.`,
+        names
+          ? `Updated ${body.ask.ticket}; it now asks: ${names}. Their page picks it up on its own — do not re-park.`
+          : `Updated ${body.ask.ticket}. Their page picks it up on its own — do not re-park.`,
         { ask: body.ask },
       )
     }

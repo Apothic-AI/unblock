@@ -159,8 +159,10 @@ unblock_check  ub_7xk2m9            the submission, as they sent it
 so a revision can never reach a shape a fresh ask could not. It keeps the
 ticket, the link they already have open, and the page they are reading. It no
 longer edits questions: `add_fields`, `remove_fields` and `replace_fields` are
-refused by name, because the page is the form and rewording a question means
-editing the page. A question that genuinely changes shape is a new ask. An
+refused by name — by the tool, before it sends anything — because the page is
+the form and rewording a question means editing the page. A refused update
+writes nothing, so it cannot leave a caller believing half of it applied. A
+question that genuinely changes shape is a new ask. An
 answered, bounced or cancelled ask is refused: a revision would change the
 question they already answered.
 

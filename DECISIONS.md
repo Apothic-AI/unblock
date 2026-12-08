@@ -884,3 +884,53 @@ append an entry after landing a change. A few lines per entry, not an essay.
   `tests 514 (floor 511)`; the suite's own count is 514 in every traversal measured on 2026-12-04.
 - **If reverted:** the floor check is a SyntaxError again — a gate that looks configured and cannot
   run, which is worse than no gate because a gate that cannot run reads as "not applicable".
+### 2026-12-08 — The MCP update surface made promises it did not keep, in both directions (swarm-5uk3)
+
+- **Problem:** `src/mcp.js`'s `unblock_update` handler and its own `inputSchema` had drifted
+  apart, and both directions of the drift were silent. (1) The handler still forwarded
+  `add_fields`, `remove_fields` and `replace_fields` — keys C4 removed — so the refusal a
+  caller got came from the DAEMON, not from the tool it called; forwarding is what makes the
+  refusal depend on which daemon is listening, and a callee that stopped refusing would turn
+  the argument into silence. The bead called this "silently ignored"; measured against a real
+  daemon at b88fcff32, the callee DID refuse, so the bead's wording was one layer off and the
+  forwarding was the actual defect. (2) `ready` and `level` were the reverse: advertised in
+  the tool's schema, named in the descriptions and in `page-template.js`, and DROPPED by the
+  forward list. Measured: `unblock_update {ticket, ready: true}` answered "nothing to update —
+  pass a changed ask property (…)" and the ask stayed in draft, so a page ask could not be
+  published over the surface agents actually use. (3) The success sentence read "it now asks: ."
+  for every page ask, because a page ask has no field list and the message named one anyway.
+- **Change:** `schema.js` exports `REMOVED_FIELD_EDITS` and `removedFieldEditsMessage()`, and
+  `validateUpdate` uses them (same bytes, one source). `mcp.js` imports both and refuses those
+  three BY NAME before it sends anything, says "Nothing was sent", and names the repair; it
+  forwards `ready` and `level`; and its reply names a field list only when the ask has one. The
+  SKILL and README say the refusal comes from the tool and writes nothing.
+- **Why this approach:** (c) in the bead's terms — the names stay recognised and the caller is
+  REFUSED, not deleted. Rejected (a) implementing the fields: C4/C5 removed field edits
+  deliberately (page is the form) and the schema refuses them; re-litigating that here would be
+  a behaviour reversal smuggled in with a caller fix. Rejected (b) deleting the three forwarded
+  keys alone: `mcp.js` picks arguments by name, so a deleted key is DROPPED, which converts a
+  named refusal into exactly the silence the bead exists to remove. The list is imported from
+  the schema rather than copied, because a second copy is a second derivation that can disagree
+  — the defect class this file's C5 entry is about.
+- **Tested:** `test/mcp-update-arguments.test.js` (4 blocks). Measured RED on pre-change code
+  with the source reverted and the fixture kept: **4 fail / 0 pass**; green after: 4/4. The arms
+  drive the real stdio server: a recording callee proves a removed argument is refused with ZERO
+  requests (positive control: a legitimate update does arrive, so the zero is a measurement and
+  not an unwired recorder); a comparison of the tool's own `inputSchema` with the recorded body
+  proves every advertised argument arrives — this arm is what found `level`; a real daemon
+  proves `ready` moves a draft page ask to open and `level` lands; and the end-to-end arm proves
+  a refused update leaves `why` and `revision` untouched. Full package suite: 519 tests, 511
+  pass, 5 known reds (four dompurify web reds + the `package.json` byte pin), 3 skipped.
+- **Found while measuring, NOT fixed here:** `unblock_file` over MCP publishes the page ask
+  immediately (`src/mcp.js:404-409`, whose own comment says "Park BLOCKS"), so the documented
+  "draft until you mark it ready" flow is a no-op for that tool and the operator can be shown an
+  unauthored starter page. That is a product decision about when a page enters the queue, so it
+  is a follow-up bead rather than part of this change. Also repaired here because this change
+  needed it: `scripts/suite-floor.mjs` had the duplicate `const FLOOR` declaration back
+  (`515` then `511`), so `npm run test:floor` could not run at all — one declaration, 519, the
+  measured count.
+- **If reverted:** the MCP update surface drops two advertised arguments again (`ready`, so page
+  asks cannot be published over MCP; `level`, silently), forwards three it does not honour so
+  the refusal comes from whichever callee is listening, and tells the caller a page ask "now
+  asks: ." — three promises the tool makes and does not keep.
+
