@@ -978,3 +978,33 @@ append an entry after landing a change. A few lines per entry, not an essay.
   reaches the operator and the documented publish is a no-op; park waits on an invisible draft;
   and a forgotten publish disappears from the only view the operator reads.
 
+### 2026-12-13 — Loopback Origin names match the Host names the daemon serves (swarm-diot4)
+
+- **Problem:** `validateHostHeader` serves loopback Hosts `127.0.0.1`, `localhost`, and `::1`, but
+  `validateOriginHeader` accepted only `http://127.0.0.1:<port>` (plus the exact public origin). The
+  panel served on `http://localhost:4488` therefore passed Host and was refused `403 invalid origin`
+  on every submit, while the same page on `127.0.0.1` worked.
+- **Change:** the loopback arm of `validateOriginHeader` now accepts any loopback hostname
+  (`127.0.0.1`/`localhost`/`::1`/`[::1]` — `new URL(...).hostname` keeps the brackets on IPv6) at
+  exactly the daemon's port, and only when the request Host is itself loopback (`isLoopbackHost`).
+  Public-origin exact match, `null`-origin sandbox confinement, and no-Origin handling are unchanged.
+- **Why this approach:** aligning the Origin allowance with the Host allowance the daemon already
+  serves, at the same port, is the smallest change that fixes the reported path without widening
+  CSRF/DNS-rebinding protection — a loopback Origin on the tailnet Host still falls through to the
+  exact public-origin comparison and is refused, and an external Origin still 403s. Rejected:
+  accepting any loopback Origin regardless of Host or port (a wrong-port origin is not this daemon's,
+  and the Host half of the check is what ties the Origin to a loopback request).
+- **Tested:** `test/host.test.js` (+2 blocks) drives the real daemon on scratch state and port 0.
+  RED pre-fix: **5 pass / 1 fail** — `Host 127.0.0.1 Origin http://localhost:<port>` answered 403
+  `invalid origin`; the refusal/control arm passed pre-fix. GREEN post-fix: **6/6**, including
+  POST /api/answer with an empty body on loopback Hosts answering 400 `ticket is required` (past
+  the origin gate), evil/wrong-port/loopback-on-tailnet/plain-http-public origins answering 403,
+  the exact tailnet origin answering 200, and no-Origin answering 200. Full suite
+  (`node --test test/*.test.js`): tests 525, pass 517, fail 5, skipped 3 — the five are the known
+  reds (explainer-answer-render, the three scope fences, the tui-open-page package.json byte pin);
+  FLOOR raised 523→525 in this commit. Live pre-fix probes against the running service confirmed
+  the shape without mutation: localhost Origin 403, 127.0.0.1 Origin 200, tailnet Origin 200,
+  evil Origin 403, no Origin 200, all on GET /api/health.
+- **If reverted:** `http://localhost:<port>` (and `[::1]`) submits return to 403 `invalid origin`
+  while 127.0.0.1 keeps working — the reported defect, with the Host/Origin mismatch restored.
+

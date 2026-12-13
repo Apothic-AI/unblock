@@ -60,7 +60,10 @@ import { join } from 'node:path'
 // MEASURED AGAIN 2026-12-08 (swarm-830g): 523 tests on the tree that adds
 // test/mcp-file-draft.test.js (519 + 4) — suite-floor printed "tests 523, pass 515, fail 5,
 // skipped 3", the five being the known reds above.
-const FLOOR = 523
+// MEASURED AGAIN 2026-12-13 (swarm-diot4): 525 tests on the tree that adds the
+// test/host.test.js Origin arms (523 + 2) — the full suite printed "tests 525, pass 517, fail 5,
+// skipped 3", the five being the known reds above.
+const FLOOR = 525
 
 // The paragraph at WHY 511 records the swarm-px6q find: a bad merge of swarm-ar8e left a
 // second, stale `const FLOOR = 504` here, which is a SyntaxError, so `npm run test:floor`

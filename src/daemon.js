@@ -347,7 +347,18 @@ function validateOriginHeader(req, port) {
   if (origin === 'null') return isSandboxedNullOriginPath(req)
   try {
     const parsed = new URL(origin)
-    if (parsed.protocol === 'http:' && parsed.hostname === HOST && parsed.port === String(port)) {
+    // Loopback allowance must match validateHostHeader/isLoopbackHost: the panel
+    // served on http://localhost:<port> (or [::1]) sends that loopback Origin,
+    // and refusing it here while serving the Host was the swarm-diot4 defect.
+    // Same port requirement as before, and only on a loopback Host — a loopback
+    // Origin arriving on the public host still falls through to the exact
+    // public-origin comparison below and is refused.
+    if (
+      parsed.protocol === 'http:' &&
+      parsed.port === String(port) &&
+      isLoopbackHost(req) &&
+      (parsed.hostname === HOST || parsed.hostname === 'localhost' || parsed.hostname === '::1' || parsed.hostname === '[::1]')
+    ) {
       return true
     }
     const allowed = process.env.UNBLOCK_PUBLIC_ORIGIN

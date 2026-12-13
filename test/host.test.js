@@ -152,3 +152,65 @@ test('proxy identity: trusted only on the public host, only for an allowed login
   const root = await raw('/', { headers: { Host: `${PUBLIC_HOST}:8797` } })
   assert.equal(root.status, 401) // no panel for an unidentified viewer
 })
+
+// swarm-diot4: validateOriginHeader allowed only http://127.0.0.1:<port> plus the
+// exact public origin, while validateHostHeader also serves localhost/::1. A
+// browser on http://localhost:<port> therefore passed Host and was refused 403
+// invalid origin on every submit, though the same page on 127.0.0.1 worked.
+// Loopback origins must pass on a loopback Host, at this daemon's own port;
+// everything else about the gate is unchanged.
+test('Origin: loopback names pass on a loopback Host at the daemon port', async () => {
+  const port = daemon.port
+  const loopbackOrigins = [
+    `http://127.0.0.1:${port}`,
+    `http://localhost:${port}`,
+    `http://[::1]:${port}`,
+  ]
+  for (const origin of loopbackOrigins) {
+    for (const host of [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]) {
+      const { status, json } = await raw('/api/health', { headers: { Host: host, Origin: origin } })
+      assert.equal(status, 200, `Host ${host} Origin ${origin}: ${JSON.stringify(json)}`)
+    }
+  }
+  // The submit disposition itself: past the origin gate, an empty answer body
+  // is answered 400 ticket-required — never 403 invalid-origin. Authed, so the
+  // 400 is the handler's verdict and not an auth refusal in disguise.
+  for (const host of [`127.0.0.1:${port}`, `localhost:${port}`]) {
+    const name = host.startsWith('localhost') ? 'localhost' : '127.0.0.1'
+    const { status, json } = await raw('/api/answer', {
+      method: 'POST',
+      headers: authed({ Host: host, Origin: `http://${name}:${port}` }),
+      body: {},
+    })
+    assert.equal(status, 400, `POST /api/answer Host ${host}: ${JSON.stringify(json)}`)
+    assert.equal(json.error, 'ticket is required')
+  }
+})
+
+test('Origin: non-loopback, wrong-port, and loopback-on-tailnet origins still refused', async () => {
+  const port = daemon.port
+  const refused = [
+    // External origin on a loopback Host.
+    { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example' },
+    // Loopback name at somebody else's port is not this daemon's origin.
+    { Host: `localhost:${port}`, Origin: `http://localhost:${port + 1}` },
+    { Host: `127.0.0.1:${port}`, Origin: `http://127.0.0.1:${port + 1}` },
+    // A loopback Origin presented on the tailnet Host is not a loopback request.
+    { Host: `${PUBLIC_HOST}:8797`, Origin: `http://localhost:${port}` },
+    // The public origin over plain http is not the exact public origin.
+    { Host: `${PUBLIC_HOST}:8797`, Origin: `http://${PUBLIC_HOST}:8797` },
+    // Opaque origin stays confined to the sandboxed page surfaces.
+    { Host: `127.0.0.1:${port}`, Origin: 'null' },
+  ]
+  for (const headers of refused) {
+    const { status, json } = await raw('/api/health', { headers })
+    assert.equal(status, 403, JSON.stringify(headers))
+    assert.equal(json.error, 'invalid origin', JSON.stringify(headers))
+  }
+  // Controls, each of which could have failed: the exact public origin on the
+  // public host still passes, and a request with no Origin at all is unchanged.
+  const tailnet = await raw('/api/health', { headers: { Host: `${PUBLIC_HOST}:8797`, Origin: PUBLIC_ORIGIN } })
+  assert.equal(tailnet.status, 200)
+  const noOrigin = await raw('/api/health', { headers: { Host: `localhost:${port}` } })
+  assert.equal(noOrigin.status, 200)
+})
