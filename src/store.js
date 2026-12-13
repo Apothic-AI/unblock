@@ -1032,6 +1032,12 @@ export class Store {
     return this.get(ticket)
   }
 
+  /** Answer notice delivered to filing lane; ask stays answered for collection. */
+  markDelivered(ticket, pane) {
+    this.#db.prepare("UPDATE asks SET routed_at = ?, delivery = 'sent', delivery_reason = NULL, undelivered_at = NULL WHERE ticket = ? AND status = 'answered'").run(nowMs(), ticket)
+    return this.get(ticket)
+  }
+
   markRouted(ticket, pane) {
     this.#db.prepare("UPDATE asks SET routed_at = ?, status = 'orphaned', note = ? WHERE ticket = ? AND status = 'answered'").run(nowMs(), `origin finished; routed to ${pane}`, ticket)
     return this.get(ticket)
