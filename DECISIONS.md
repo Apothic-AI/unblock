@@ -1056,3 +1056,46 @@ append an entry after landing a change. A few lines per entry, not an essay.
   pre-fix daemon 6 pass / 1 fail; gate-only daemon (780284ccb) 6 pass / 1 fail with
   `expected 400, actual 404` on the slashed submit; fixed daemon 7/7. Full suite unchanged:
   tests 526, pass 518, fail 5, skipped 3.
+
+
+### 2026-12-13 — Ask-quality template in the skill (swarm-kj98y)
+
+- **Problem:** the Dec 13 audit found a filed ask (a Cook ask) incomprehensible to Tom: it
+  never said what was asked or why it mattered, in the first lines or anywhere. The skill
+  already carried the Dec 13 optional-field rulings (notes always available and never
+  mandatory; empty submission accepted — UNBLOCKOPTIONAL/2/3) and the filing rules, but no
+  template: nothing ordered an ask's shape, so a filer could satisfy every gate check and
+  still file noise.
+- **Change:** `skills/unblock/SKILL.md` gains "The shape of a good ask (template)", placed
+  after the filing rules and before "Every ask is a page". Six ordered points: (1) first
+  lines state what is asked and why it matters; (2) prompts limited to what only he can
+  supply — anything fetchable is the filer's to fetch; (3) a deadline (`ttl_seconds` sets
+  the ask's expiry, `level` its urgency — both real filing properties, measured in
+  `src/store.js`/`src/schema.js`); (4) no answer ever mandatory, empty submission accepted;
+  (5) notes always available, never required, never submit-blocking — the Dec 13 rule
+  restated, not reintroduced as required-field behaviour; (6) the answer-notice fallback
+  when the filing lane is gone (filer lane → its `*-leader` → Overlord's inbox), matching
+  the landed UNBLOCKCHAIN routing in `src/pane-notice.js`. Includes the bad ask reshaped
+  ("cook thing"/"see bead", no deadline, required notes → a plain-words payment ask with a
+  deadline and nothing required) so the shape is concrete. Prose only: no daemon, schema or
+  page-template change — every mechanism named already exists.
+- **Why this approach:** the defect was in what filers WRITE, and filers read the skill, so
+  the template lives there. Rejected: a new gate (the daemon cannot judge comprehension,
+  and shape rules that read as validation invite required-field behaviour); a
+  page-template change (the starter page is regenerated per ask and cannot carry filing
+  discipline). The remaining risk is named, not hidden: whether a given ask reads well is a
+  review judgement — CANNOT MEASURE hermetically; it is measured by the operator answering
+  or by audit of filed asks.
+- **Tested:** `test/skill-template.test.js` (8 arms, one per template requirement plus the
+  section's presence/order and the bad-example reshaping) reads the shipped skill and pins
+  each load-bearing sentence. RED against the pre-change blob (`git show HEAD:…SKILL.md`):
+  0 pass / 8 fail. GREEN post-change: 8/8. Full component suite in this worktree: 531 tests,
+  518 pass / 10 fail / 3 skipped — the SAME 10 fails as the pre-change tree (523 tests, 510 pass,
+  identical fail list), so the delta is +8 tests / +8 pass and nothing else moved. Floor set to
+  the measured 531 here (526 landed does not collect in this worktree: 3 tests uncollectable
+  without their deps; arithmetic would be 534 — re-measure at landing). Live-skill verification
+  is the
+  leader's landing steps; this change was not installed live from the worktree.
+- **If reverted:** the skill keeps the Dec 13 optional rules and the gate checks but loses
+  the ordered template and the bad→good reshaping — a filer can again satisfy every check
+  and file an ask whose first lines say nothing, with no sentence in the skill to point to.

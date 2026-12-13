@@ -205,6 +205,51 @@ Writing it:
 When you tell the human about an ask, send the title and its one link, nothing
 else. Do not repeat the questions in chat.
 
+## The shape of a good ask (template)
+
+An ask he cannot understand is an ask he cannot answer. The Dec 13 audit found
+a filed ask that never said what was being asked or why — for a human who has
+never opened the repo, that is not an ask, it is noise. Shape every ask on
+this template, in this order:
+
+1. **First lines: what is asked, and why it matters.** The title says the one
+   thing needed, in plain words (see the gate above). The `why` is one or two
+   sentences: what is stuck without it, and what starts working when it lands.
+   No history, no "as discussed", no lane or ticket ids a stranger cannot
+   place. If the first two lines do not tell him what he is being asked to do
+   and what breaks if he does not, rewrite them before filing.
+2. **Only what only he can supply.** Every prompt on the page must be
+   something only the human can give — a sign-in, a click in his own account,
+   a payment, a message, a product call. Anything you could learn from the
+   CLI, the API, the browser or the docs is yours to fetch, not his to type:
+   pre-fill it, link it, or do not ask it.
+3. **A deadline.** Say by when it is needed (`ttl_seconds` on the filing sets
+   the ask's expiry; `level` P1–P4 sets its urgency). A missing deadline is
+   not neutral: it reads as "whenever", and a blocker that waits silently
+   behind a queue of whenever-asks is how lanes stall unnoticed.
+4. **No answer is ever mandatory.** Nothing on the page may be required to
+   submit — not a field, not the notes, not the choices. He answers however
+   he wants: any subset, or none. An empty submission is accepted.
+5. **Notes always available, never required.** The additional-notes box is on
+   every page; it is never mandatory and never submit-blocking. Do not add
+   `required` attributes or submit-blocking validation to any field (see
+   "Every ask is a page" below).
+6. **If the filing lane is gone, the answer still lands.** The daemon delivers
+   the answer notice to the filing lane; if that lane no longer exists, to
+   its leader (the `*-leader` lane in its workspace); if both are gone, to
+   Overlord's inbox. Name this fallback in the `why` whenever the ask outlives
+   the lane that filed it, so he knows who will act on his answer.
+
+A bad ask, reshaped — the Dec 13 audit's shape, anonymised:
+
+- Bad: title "cook thing", `why` "see bead", three questions only code could
+  answer, no deadline, the notes box required.
+- Good: title "Approve the payment so Cook can send the invoice", `why`
+  "Invoicing stops at the payment step today; the signed client ships the
+  moment it lands. If this lane is gone by then, the answer goes to its
+  leader, then to Overlord.", one payment choice only he can make, a
+  `ttl_seconds` deadline, nothing required, notes optional.
+
 ## Every ask is a page
 
 A page is the ONLY shape an ask can take now: field types are gone, and the

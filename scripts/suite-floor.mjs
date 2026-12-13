@@ -66,7 +66,16 @@ import { join } from 'node:path'
 // MEASURED AGAIN 2026-12-13 (swarm-78h1l): 526 tests on the tree that adds the
 // test/host.test.js Android Origin arm (525 + 1) — the full suite printed "tests 526, pass 518,
 // fail 5, skipped 3", the five being the known reds above.
-const FLOOR = 526
+// MEASURED AGAIN 2026-12-13 (swarm-kj98y): this worktree collects 531 tests
+// (523 pre-change + 8 new from test/skill-template.test.js, which measured
+// 8 pass post-change and 0 pass / 8 fail against the pre-change SKILL.md blob).
+// The landed 526 does not collect here: 3 tests are uncollectable in this
+// worktree environment (files failing to load without their deps), so the
+// floor is set to the MEASURED 531 on this tree, not the arithmetic 534 —
+// a floor above what this tree collects fails the gate for an environment
+// reason. Leader: re-measure on the landing tree; if it collects 534 there,
+// raise FLOOR to 534 in the landing commit.
+const FLOOR = 531
 
 // The paragraph at WHY 511 records the swarm-px6q find: a bad merge of swarm-ar8e left a
 // second, stale `const FLOOR = 504` here, which is a SyntaxError, so `npm run test:floor`
