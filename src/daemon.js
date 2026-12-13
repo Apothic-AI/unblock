@@ -336,9 +336,17 @@ const NULL_ORIGIN_PANEL_PATH = new RegExp(`/(?:${NULL_ORIGIN_PANEL_SUFFIXES.join
 
 /** True for an opaque-origin request to a panel write route (human identity still required). */
 function isNullOriginPanelPath(req) {
-  if (req.method !== 'POST') return false
   const path = String(req.url || '').split('?')[0]
-  return NULL_ORIGIN_PANEL_PATH.test(path)
+  if (req.method === 'POST') return NULL_ORIGIN_PANEL_PATH.test(path)
+  if (req.method !== 'GET') return false
+  // Measured live 2026-12-12 23:44 EST (Firefox Android, swarm-78h1l):
+  // navigating to an ask page itself arrives Origin: null, cross-site,
+  // human identity proved — GET /api/asks/<id>/page.html 403 invalid origin,
+  // so no ask page could load at all. The panel reads that follow (queue,
+  // events, session) and ask-page assets are the same opaque-origin shape.
+  // GET only, human identity still required by the caller; writes stay
+  // confined to NULL_ORIGIN_PANEL_SUFFIXES above.
+  return /^\/(?:api\/(?:queue|events|session)|api\/asks\/[^/]+(?:\/.*)?|assets\/.*)?$/.test(path)
 }
 
 /** True for a request from the sandboxed page itself (its Origin is the opaque `null`). */
@@ -1222,6 +1230,7 @@ async function submitAskPage(req, res, ask, answeredVia) {
       return sendJson(res, 403, { error: 'invalid host' })
     }
     if (!validateOriginHeader(req, actualPort)) {
+      console.error(JSON.stringify({ unblock: 'invalid-origin-reject', method: req.method, url: req.url, host: req.headers.host ?? null, origin: req.headers.origin ?? null, referer: req.headers.referer ?? null, secFetchSite: req.headers['sec-fetch-site'] ?? null, secFetchMode: req.headers['sec-fetch-mode'] ?? null, userAgent: req.headers['user-agent'] ?? null, human: Boolean(humanVia(req)) }))
       return sendJson(res, 403, { error: 'invalid origin' })
     }
     const url = new URL(req.url, `http://${HOST}:${actualPort}`)

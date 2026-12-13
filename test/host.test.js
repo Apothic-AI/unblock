@@ -236,6 +236,12 @@ test('Origin: Android shapes — slash submit, null panel writes with identity, 
   const answer = await raw('/api/answer', { method: 'POST', headers: viaTailnet({ Origin: 'null' }), body: {} })
   assert.equal(answer.status, 400)
   assert.equal(answer.json.error, 'ticket is required')
+  // (d) Opaque-origin GETs with proved identity: ask page load itself
+  // (measured Firefox Android navigate, Origin null) and panel reads.
+  for (const path of [, '/api/queue', '/api/session']) {
+    const { status, json } = await raw(path, { headers: viaTailnet({ Origin: 'null' }) })
+    assert.notEqual(json?.error, 'invalid origin', )
+  }
   // (c) Upper-case Host is the same host.
   const upper = await raw('/api/health', { headers: { Host: `${PUBLIC_HOST.toUpperCase()}:8797`, Origin: PUBLIC_ORIGIN } })
   assert.equal(upper.status, 200, `upper-case Host: ${JSON.stringify(upper.json)}`)
