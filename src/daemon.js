@@ -277,7 +277,7 @@ function requireHumanPath(req) {
 function validateHostHeader(req) {
   const host = req.headers.host
   if (!host) return false
-  const hostname = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '')
+  const hostname = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase()
   if (hostname === HOST || hostname === 'localhost' || hostname === '::1') return true
   const allowed = process.env.UNBLOCK_PUBLIC_ORIGIN
   if (!allowed) return false
@@ -290,7 +290,7 @@ function validateHostHeader(req) {
 
 /** Loopback Host, without trusting any client-supplied identity header. */
 function isLoopbackHost(req) {
-  const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '')
+  const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase()
   return host === HOST || host === 'localhost' || host === '::1'
 }
 
@@ -313,7 +313,7 @@ export const SANDBOXED_SUBMIT_SUFFIXES = Object.freeze(['page', 'page.html', 'su
 
 const escapeSuffix = (suffix) => suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const SANDBOXED_SUBMIT_PATH = new RegExp(
-  `/api/asks/[^/]+/(?:${SANDBOXED_SUBMIT_SUFFIXES.map(escapeSuffix).join('|')})$`,
+  `/api/asks/[^/]+/(?:${SANDBOXED_SUBMIT_SUFFIXES.map(escapeSuffix).join('|')})/?$`,
 )
 
 // The page's oEmbed client fetches through the daemon from an opaque origin, so that GET is
@@ -321,7 +321,25 @@ const SANDBOXED_SUBMIT_PATH = new RegExp(
 // capability: POST writes an answer to one ask, GET returns public embed HTML for a provider
 // URL. Widening one must not silently widen the other.
 export const SANDBOXED_OEMBED_SUFFIX = 'oembed'
-const SANDBOXED_OEMBED_PATH = new RegExp(`/api/asks/[^/]+/${SANDBOXED_OEMBED_SUFFIX}$`)
+const SANDBOXED_OEMBED_PATH = new RegExp(`/api/asks/[^/]+/${SANDBOXED_OEMBED_SUFFIX}/?$`)
+
+/**
+ * Panel routes an opaque-origin document may still use, but only with a
+ * human identity already proved (see validateOriginHeader). Deliberately
+ * narrow: the answer, draft and client-log writes the panel fetch makes,
+ * and nothing that mints, files or cancels. An opaque origin cannot carry
+ * the session cookie or the proxy identity on its own, so admission here
+ * never creates authority — it stops refusing an authority that is proved.
+ */
+export const NULL_ORIGIN_PANEL_SUFFIXES = Object.freeze(['api/answer', 'api/draft', 'api/client-log'])
+const NULL_ORIGIN_PANEL_PATH = new RegExp(`/(?:${NULL_ORIGIN_PANEL_SUFFIXES.join('|')})/?$`)
+
+/** True for an opaque-origin request to a panel write route (human identity still required). */
+function isNullOriginPanelPath(req) {
+  if (req.method !== 'POST') return false
+  const path = String(req.url || '').split('?')[0]
+  return NULL_ORIGIN_PANEL_PATH.test(path)
+}
 
 /** True for a request from the sandboxed page itself (its Origin is the opaque `null`). */
 function isSandboxedNullOriginPath(req) {
@@ -344,7 +362,20 @@ function validateOriginHeader(req, port) {
   // Authorization header, so a null-origin request here is either carrying the per-ticket
   // link token in its path or is already past the bearer check above. Every other route
   // keeps the same-origin rule.
-  if (origin === 'null') return isSandboxedNullOriginPath(req)
+  //
+  // swarm-78h1l (Android): an opaque origin also arrives from a phone WebView /
+  // custom tab / sandboxed iframe whose fetch reports no serialised origin,
+  // where the exact-origin comparison below can never pass — measured live,
+  // `Origin: null` on POST /api/answer with a proved tailnet identity answered
+  // 403 invalid origin while the same request with the exact tailnet Origin
+  // answered 400 ticket-required. Admission is therefore confined to the
+  // panel write routes and only when a human identity (proxy or session) is
+  // already proved; an opaque origin without one still 403s here, and a
+  // proved identity is what every handler behind this gate re-checks anyway.
+  if (origin === 'null') {
+    if (isSandboxedNullOriginPath(req)) return true
+    return isNullOriginPanelPath(req) && Boolean(humanVia(req))
+  }
   try {
     const parsed = new URL(origin)
     // Loopback allowance must match validateHostHeader/isLoopbackHost: the panel

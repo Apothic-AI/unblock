@@ -187,6 +187,66 @@ test('Origin: loopback names pass on a loopback Host at the daemon port', async 
   }
 })
 
+// swarm-78h1l (Android): the exact-tailnet Origin passes (above), but three
+// non-exact shapes a phone browser/WebView can send were refused 403 invalid
+// origin at the gate, measured live against 127.0.0.1:4488 before this fix:
+// (a) a trailing slash on the sandboxed submit path (`.../submit/`, `.../page/`)
+//     — the page form's relative action can resolve with one;
+// (b) `Origin: null` on the panel's own write routes (POST /api/answer,
+//     /api/draft, /api/client-log) even with a proved tailnet identity — an
+//     opaque-origin fetch has no serialised origin to compare exactly;
+// (c) an upper-case Host (`VICI...:4488`) — hostnames are case-insensitive and
+//     `new URL(...).hostname` lower-cases the Origin side, so only the Host
+//     side refused. Each arm below was RED pre-fix (403) and is GREEN here;
+//     the refusals that must survive are pinned in the same block.
+test('Origin: Android shapes — slash submit, null panel writes with identity, upper-case Host', async () => {
+  const port = daemon.port
+  // (a) Trailing slash on the sandboxed submit surfaces: past the origin gate,
+  // the handler answers EMPTY_SUBMISSION for an empty body — never 403.
+  for (const suffix of ['submit/', 'page/', 'page.html/']) {
+    const { status, json } = await raw(`/api/asks/ub_test/${suffix}`, {
+      method: 'POST',
+      headers: viaTailnet({ Origin: 'null', 'Content-Type': 'application/json' }),
+      body: {},
+    })
+    assert.notEqual(status, 403, `POST /api/asks/ub_test${suffix} Origin null: ${JSON.stringify(json)}`)
+    assert.notEqual(json?.error, 'invalid origin', `POST /api/asks/ub_test${suffix} Origin null`)
+  }
+  // (b) Opaque origin on panel writes WITH a proved human identity passes the
+  // gate: /api/answer answers 400 ticket-required (the handler verdict),
+  // /api/draft and /api/client-log proceed past the gate.
+  for (const path of ['/api/answer', '/api/answer/', '/api/draft', '/api/client-log']) {
+    const { status, json } = await raw(path, {
+      method: 'POST',
+      headers: viaTailnet({ Origin: 'null' }),
+      body: {},
+    })
+    assert.notEqual(status, 403, `POST ${path} Origin null + identity: ${JSON.stringify(json)}`)
+    assert.notEqual(json?.error, 'invalid origin', `POST ${path} Origin null + identity`)
+  }
+  const answer = await raw('/api/answer', { method: 'POST', headers: viaTailnet({ Origin: 'null' }), body: {} })
+  assert.equal(answer.status, 400)
+  assert.equal(answer.json.error, 'ticket is required')
+  // (c) Upper-case Host is the same host.
+  const upper = await raw('/api/health', { headers: { Host: `${PUBLIC_HOST.toUpperCase()}:8797`, Origin: PUBLIC_ORIGIN } })
+  assert.equal(upper.status, 200, `upper-case Host: ${JSON.stringify(upper.json)}`)
+  // Refusals that must survive: opaque origin WITHOUT a proved identity, and
+  // opaque origin on routes outside the two confined lists.
+  const anon = await raw('/api/answer', { method: 'POST', headers: { Host: `${PUBLIC_HOST}:8797`, Origin: 'null' }, body: {} })
+  assert.equal(anon.status, 403)
+  assert.equal(anon.json.error, 'invalid origin')
+  for (const [method, path] of [['POST', '/api/asks'], ['POST', '/api/links'], ['GET', '/api/health'], ['POST', '/api/asks/ub_test/cancel']]) {
+    const { status, json } = await raw(path, { method, headers: viaTailnet({ Origin: 'null' }), body: {} })
+    assert.equal(status, 403, `${method} ${path} Origin null + identity`)
+    assert.equal(json.error, 'invalid origin')
+  }
+  // And an ordinary (non-null) wrong origin is still refused even with identity.
+  const evil = await raw('/api/answer', { method: 'POST', headers: viaTailnet({ Origin: 'https://evil.example' }), body: {} })
+  assert.equal(evil.status, 403)
+  assert.equal(evil.json.error, 'invalid origin')
+  void port
+})
+
 test('Origin: non-loopback, wrong-port, and loopback-on-tailnet origins still refused', async () => {
   const port = daemon.port
   const refused = [

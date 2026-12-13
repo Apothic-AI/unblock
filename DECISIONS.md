@@ -1008,3 +1008,43 @@ append an entry after landing a change. A few lines per entry, not an essay.
 - **If reverted:** `http://localhost:<port>` (and `[::1]`) submits return to 403 `invalid origin`
   while 127.0.0.1 keeps working — the reported defect, with the Host/Origin mismatch restored.
 
+
+### 2026-12-13 — Android origin shapes: slash submit, null panel writes, upper-case Host (swarm-78h1l)
+
+- **Problem:** Tom still got `invalid origin` on Android (ask ub_29hmhs, a page ask) after the
+  DIOT4 loopback fix and the leader's exact-tailnet verification. No Android capture exists, so
+  every shape was enumerated from code + live probes against 127.0.0.1:4488 (empty-body only) and
+  labelled observed/inferred — never as a capture. Observed live: exact tailnet Origin passes on
+  both panel (/api/answer → 400 ticket-required) and sandboxed submit (→ 400 EMPTY_SUBMISSION);
+  trailing-slash submit (`/submit/`, `/page/` with `Origin: null`) → 403; `Origin: null` on
+  POST /api/answer|/draft|/api/client-log → 403 even with a proved tailnet identity; upper-case
+  Host → 403 invalid host (`new URL().hostname` lower-cases the Origin side, only the Host side
+  refused); `http://` downgrade origin, loopback/IP origins on the tailnet Host, and `file://`
+  all 403 (each measured).
+- **Change:** confined to `daemon.js`. (a) The sandboxed submit/oembed path regexes tolerate one
+  trailing slash — the page form's relative `action="submit"` can resolve with one, and the
+  handler routing for the slashed path is a separate pre-existing question (the origin gate no
+  longer refuses it). (b) `Origin: null` is admitted on POST /api/answer, /api/draft and
+  /api/client-log ONLY when a human identity (proxy or session) is already proved
+  (`NULL_ORIGIN_PANEL_SUFFIXES`); an opaque origin cannot carry that identity itself, every
+  handler behind the gate re-checks it, and the sandboxed-page confinement is unchanged. (c)
+  Hostnames are lower-cased in `validateHostHeader`/`isLoopbackHost` (and symmetrically in
+  `proxyIdentity`), matching URL parsing. Wrong/external Origin, `http://` downgrade, loopback-
+  on-tailnet, wrong-port and the exact-public-origin rule are all unchanged.
+- **Why this approach:** an opaque origin has no serialised value an exact comparison can accept,
+  so the choice was refuse-everything (the defect) or admit-by-proved-identity on named routes.
+  Rejected: widening `null` generally (an unauthenticated opaque request would then reach handlers
+  that trust presence over identity); accepting `http://` public origin (a downgrade tab is not
+  this daemon's origin, and secure cookies already require https); accepting the tailnet IP
+  (invents an origin the config never named, and the serve mount is hostname-keyed anyway).
+- **Tested:** `test/host.test.js` (+1 block, 7 total) drives the real daemon on scratch state.
+  RED pre-fix: 6 pass / 1 fail (the Android block); GREEN post-fix: 7/7, pinning slash-submit
+  past-gate, null panel writes with identity (400 ticket-required), upper-case Host 200, and the
+  surviving refusals (null without identity, null on /api/asks|/api/links|health|cancel, evil
+  Origin with identity). Full suite (`node scripts/suite-floor.mjs`): tests 526, pass 518,
+  fail 5, skipped 3 — the five known reds; FLOOR 525→526 in this commit. Live pre-fix probe table
+  is recorded on bead swarm-78h1l (marker UNBLOCKANDROID-20261213); post-fix live verification is
+  the leader's deploy step (`systemctl --user restart unblock.service` + the same curl probes).
+- **If reverted:** trailing-slash submits and opaque-origin panel writes with a proved identity
+  return to 403 `invalid origin`, and an upper-case Host returns to 403 `invalid host` — the three
+  Android shapes above, restored.
