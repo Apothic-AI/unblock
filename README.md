@@ -346,6 +346,37 @@ names (`UNBLOCK_PUBLIC_ORIGIN`, `UNBLOCK_TRUSTED_PROXY`, `UNBLOCK_ALLOWED_USERS`
 Agents then hand out `https://<origin>/#ask=<ticket>`; for someone off the
 tailnet, `POST /api/links {ticket}` still mints a burn-on-answer token.
 
+### Push notifications for new asks
+
+The panel can notify a phone when a new ask starts waiting. Tap **Notify me**
+in the header (never auto-prompted on load); the browser registers
+`/service-worker.js` and subscribes with Web Push (VAPID). A page ask pushes
+when it is marked ready; an approval ask pushes when filed. Drafts never
+push. Subscribing requires the same human identity as answering (tailnet
+proxy or signed-in session) — an agent bearer cannot subscribe a phone.
+Subscriptions live in the queue database, keyed by that identity; a push
+service answering 410 prunes the dead subscription automatically.
+
+Config keys (all optional, env wins):
+
+- `vapid_subject` (env `UNBLOCK_VAPID_SUBJECT`) — the VAPID `sub` contact,
+  `mailto:you@example.com` or an https URL. Default `mailto:unblock@localhost`.
+- `vapid_private_key_file` (env `UNBLOCK_VAPID_PRIVATE_KEY_FILE`) — where the
+  VAPID private key is kept. Default `~/.pi/agent/secrets/unblock-vapid-private.json`,
+  generated on first start at mode 0600. **Never commit or print this file.**
+  If it cannot be read or written, push disables itself and asks keep working.
+- `vapid_enabled` (env `UNBLOCK_VAPID_ENABLED`) — set `false` to turn push
+  off entirely. Unset means enabled (a key and a subscription are still
+  required before anything is sent).
+
+Routes: `GET /api/push/vapid-public-key` (human-only; returns the public key
+and whether push is enabled), `POST /api/push/subscriptions`,
+`DELETE /api/push/subscriptions {endpoint}`.
+
+Platform limits: push needs HTTPS (satisfied on the tailnet origin) and,
+on iPhone, an *installed* PWA — a Safari tab reports push unavailable,
+which the panel says plainly instead of failing silently.
+
 ## Scoping pages
 
 A scoping page is one document with comments anchored to quotes. Open comments

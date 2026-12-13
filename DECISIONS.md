@@ -1099,3 +1099,60 @@ append an entry after landing a change. A few lines per entry, not an essay.
 - **If reverted:** the skill keeps the Dec 13 optional rules and the gate checks but loses
   the ordered template and the bad→good reshaping — a filer can again satisfy every check
   and file an ask whose first lines say nothing, with no sentence in the skill to point to.
+
+### 2026-12-13 — Web Push notifications for new asks (swarm-ziih8)
+
+- **Problem:** the operator had to watch the Unblock panel for a new ask. Tom asked
+  (2026-12-13) for push notifications on the phone browser/PWA when an ask arrives.
+- **Change:** VAPID keypair generated on first start into
+  `~/.pi/agent/secrets/unblock-vapid-private.json` (0600, O_EXCL; overridable by
+  `vapid_private_key_file` / `UNBLOCK_VAPID_PRIVATE_KEY_FILE`), public key served only
+  to a proved human at `GET /api/push/vapid-public-key`. Subscriptions persist per
+  human identity (tailnet login or session login — never the agent bearer) in a new
+  `push_subscriptions` table. `POST`/`DELETE /api/push/subscriptions` share the
+  approval-write identity rule (`requireHumanPath`); payloads are validated (https
+  endpoint, 65-byte P-256 `p256dh`, `auth` ≥16 bytes) and secrets are never echoed.
+  Sending fires when an ask starts waiting: approval asks at filing, page asks when
+  marked ready (drafts never push). The panel header gains a **Notify me** button —
+  subscription happens only on that click, never on page load; the service worker
+  (`web/public/service-worker.js`, root scope, no fetch handler/caching) displays
+  pushes and focuses the queue on tap. `src/push.js` implements VAPID (ES256 JWT,
+  RFC 8292) and aes128gcm payload encryption (RFC 8291/8188) with stdlib crypto.
+- **Why this approach:** no new runtime dependency — the component's install story is
+  "clone and it runs", and `web-push` would have been its first runtime dependency;
+  both halves are stdlib-sized. Rejected: adding `web-push` (MIT, well-tested) to buy
+  key handling; a separate subscription file beside the queue db (the store's 0600
+  discipline and identity keying already exist); pushing at page-draft filing
+  (the operator cannot answer a draft, so the push would announce nothing actionable);
+  a manifest (installability is a nice-to-have the brief marks optional, and iOS
+  push needs an installed PWA regardless — recorded as CANNOT MEASURE for the phone).
+  A first version of the encryption used the older aesgcm context
+  (`WebPushInfo\0` + length-prefixed keys, `Content-Encoding: aes128gcm\0\x01`
+  nonce): encrypt and a copied decryptor agreed, and pywebpush/http_ece refused
+  both directions. The correct aes128gcm derivation (`WebPush: info\0`, no length
+  prefixes, `Content-Encoding: nonce\0`) is now pinned by a test decryptor written
+  from the spec text and cross-checked against pywebpush during development.
+- **Tested:** `test/push.test.js` (10 tests) RED before the implementation existed
+  (module absent), GREEN after: key file 0600 and public-key route human-only
+  (bearer 403 `HUMAN_ONLY`, anonymous 401); subscribe validation and identity/host/
+  origin refusals including an opaque origin without identity and a wrong-port
+  loopback origin (the swarm-78h1l / swarm-diot4 gates, unchanged); send-on-ready
+  with the captured request decrypted receiver-side and the VAPID JWT verified
+  against the served public key; 410 pruning; identity-scoped unsubscribe; an empty
+  page submission still accepted (no required-fields regression); store upsert/
+  identity scoping; key-absent and disabled degradation (no send, no throw, no file);
+  config keys including refusing an invalid `vapid_subject`. Interop: pywebpush
+  encryption decrypts with this implementation and this implementation's encryption
+  decrypts with pywebpush/http_ece (development check, both directions).
+  `npm run web:build` passes and emits `dist/service-worker.js`. Full suite:
+  543 tests collected (floor raised 531 → 543, measured), 534 pass / 6 fail / 3
+  skipped. The six failures are identical at baseline HEAD (verified by running the
+  six files on a detached pre-change worktree: same six names, same counts) —
+  lane-post answer, page-asset sandbox, stale-recheck, the `package.json` byte pin
+  (the known red the floor names), v2 approval gate, voice accept-all. None is
+  introduced here; `package.json` was not touched.
+- **If reverted:** phones get no push; `/api/push/*` 404s, the panel's Notify button
+  disappears with the UI change, and the queue db gains an unused table that the
+  next migration leaves in place harmlessly. Asks, answers and the Dec 13
+  no-required-fields rule are unaffected either way. Real delivery to Tom's phone
+  is CANNOT MEASURE from a worktree — it is the leader's live-verify leg.

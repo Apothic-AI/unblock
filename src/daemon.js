@@ -21,6 +21,7 @@ import { SecretStore } from './secrets.js'
 import { defaultReadKey, mintVoiceToken, mintXaiToken, mintOpenAiToken, buildLiveSession, connectLiveCall } from './voice-token.js'
 import { createSpendLedger, rateFor } from './voice-spend.js'
 import { CLOSED_TO_ANSWERS, finished, Store } from './store.js'
+import { loadOrGenerateVapidKeys, sendToSubscriptions, validatePushSubscription, vapidSubject } from './push.js'
 import {
   SESSION_COOKIE, clearedCookieValue, createSession, destroySession, isConfigured,
   localViewer, loginRateLimited, loginRetryAfterMs, noteLoginFailure, parseCookies,
@@ -511,7 +512,7 @@ function runIssueCommand(binary, argv, body) {
   })
 }
 
-export async function startDaemon({ port, secretStore: injectedSecretStore, issueRunner = runIssueCommand, onIdle, onStateDirGone } = {}) {
+export async function startDaemon({ port, secretStore: injectedSecretStore, issueRunner = runIssueCommand, onIdle, onStateDirGone, pushTransport } = {}) {
   // The config file fills in whatever the spawner's environment left unset,
   // so the daemon is reachable on its public origin no matter who started it.
   const config = applyConfig()
@@ -549,6 +550,44 @@ export async function startDaemon({ port, secretStore: injectedSecretStore, issu
     return { login: process.env.UNBLOCK_ALLOWED_USERS?.split(',')[0].trim() || 'alex', name: 'Alex', via: 'admin' }
   }
   const store = new Store()
+  const vapidKeys = loadOrGenerateVapidKeys()
+  const vapidSub = vapidSubject()
+  const pendingPush = new Set()
+  /**
+   * Announce a newly-waiting ask to subscribed phones (swarm-ziih8).
+   * Fire-and-forget from the filing path: tracked so tests (and close())
+   * can await the fan-out, and a failure is logged inside sendPushNotification
+   * rather than breaking the ask that triggered it.
+   */
+  function notifyNewAsk(ask) {
+    if (!ask || (ask.status !== 'open' && ask.status !== 'draft')) return
+    if (ask.status === 'draft') return // a page ask waits only once marked ready
+    const task = (async () => {
+      try {
+        const subscriptions = store.pushSubscriptions()
+        if (!subscriptions.length) return
+        const result = await sendToSubscriptions(subscriptions, {
+          title: 'New ask waiting',
+          body: `${ask.title || 'Unblock ask'} — tap to open`,
+          ticket: ask.ticket,
+          url: `/api/asks/${encodeURIComponent(ask.ticket)}`,
+        }, {
+          vapid: vapidKeys,
+          subject: vapidSub,
+          transport: pushTransport,
+          deleteByEndpoint: (endpoint) => store.deletePushSubscriptionByEndpoint(endpoint),
+        })
+        if (!result.skipped) console.error(`unblock: push for ${ask.ticket}: sent=${result.sent} pruned=${result.pruned} failed=${result.failed}`)
+      } catch (error) {
+        console.error(`unblock: push fan-out for ${ask.ticket} failed (${error?.message || error})`)
+      }
+    })()
+    pendingPush.add(task)
+    task.finally(() => pendingPush.delete(task)).catch(() => {})
+  }
+  async function flushPushNotifications() {
+    while (pendingPush.size) await Promise.allSettled([...pendingPush])
+  }
   const scopeRoutes = createScopeRoutes({ store, webRoot, sendJson, sendText, readJson, requireHumanPath, proxyIdentity, relayIdentity })
   // A delayed store can be injected by tests to exercise the real async put boundary.
   const secretStore = injectedSecretStore ?? new SecretStore({ backend: process.env.UNBLOCK_SECRET_BACKEND || 'auto' })
@@ -1352,6 +1391,9 @@ async function submitAskPage(req, res, ask, answeredVia) {
       // not upgraded silently; an approval purpose keeps its generated form.
       const ask = store.create(validateAsk(body.ask, { creation: true }), await verifiedOrigin(origin))
       emitQueue()
+      // An approval ask is waiting the moment it is filed; a page ask waits
+      // only when marked ready (see the /update route). Drafts never push.
+      if (ask.kind !== 'page') notifyNewAsk(ask)
       // A page ask is authored in a directory, so filing it must hand the agent the path it
       // will edit. The directory and the template are created here, on the daemon side, because
       // the state dir is the daemon's to know — a client guessing it would be a second source of truth.
@@ -1360,6 +1402,39 @@ async function submitAskPage(req, res, ask, answeredVia) {
         return sendJson(res, 201, { ...ask, page: { dir: page.dir, file: page.file, ready: ask.status !== 'draft' } })
       }
       return sendJson(res, 201, ask)
+    }
+
+    // Web Push (swarm-ziih8): subscribing is a human act — the same identity
+    // proof as an approval write (proxy or signed-in session), never the
+    // agent bearer. The public key is not secret, but it is only served to a
+    // proved human so the routes share one rule. Subscription secrets are
+    // stored server-side and never echoed back.
+    if (pathname === '/api/push/vapid-public-key' && req.method === 'GET') {
+      requireHumanPath(req)
+      return sendJson(res, 200, {
+        enabled: Boolean(vapidKeys),
+        public_key: vapidKeys?.publicKeyBase64url ?? null,
+        subject: vapidSub,
+      })
+    }
+    if (pathname === '/api/push/subscriptions' && req.method === 'POST') {
+      requireHumanPath(req)
+      const identity = humanVia(req)
+      const body = await readJson(req)
+      const subscription = validatePushSubscription(body?.subscription)
+      store.savePushSubscription(identity, subscription)
+      return sendJson(res, 201, { subscribed: true, endpoint_host: new URL(subscription.endpoint).hostname })
+    }
+    if (pathname === '/api/push/subscriptions' && req.method === 'DELETE') {
+      requireHumanPath(req)
+      const identity = humanVia(req)
+      const body = await readJson(req)
+      const endpoint = typeof body?.endpoint === 'string' ? body.endpoint : ''
+      if (!endpoint) return sendJson(res, 400, { error: 'endpoint is required', code: 'INVALID_SUBSCRIPTION' })
+      // Shape-check the URL only; the stored keys are gone by definition here.
+      try { const u = new URL(endpoint); if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('scheme') } catch { return sendJson(res, 400, { error: 'subscription endpoint must be a URL', code: 'INVALID_SUBSCRIPTION' }) }
+      const removed = store.deletePushSubscription(identity, endpoint)
+      return sendJson(res, 200, { removed })
     }
 
     if (req.method === 'GET' && pathname === '/api/asks') {
@@ -1525,7 +1600,14 @@ async function submitAskPage(req, res, ask, answeredVia) {
         // A page ask is filed as a draft, out of the operator's queue and unanswerable, while
         // the agent writes the page. Marking it ready is the only way out of draft, and it is
         // idempotent: a second make-ready is a no-op, not an error.
-        if (ready === true) existing = store.setReady(ticket) ?? existing
+        if (ready === true) {
+          const wasReady = existing?.status !== 'draft'
+          existing = store.setReady(ticket) ?? existing
+          // The moment a page ask enters the operator queue is the new-ask
+          // moment push announces (swarm-ziih8). Idempotent re-ready of an
+          // already-open ask does not re-notify.
+          if (!wasReady && existing?.status === 'open') notifyNewAsk(existing)
+        }
         // A ready-only call is a complete update. An EMPTY one is not: it still has to reach the
         // schema, which is what refuses it — that refusal is a contract other callers rely on.
         if (ready === true && Object.keys(patch).length === 0) return existing
@@ -1865,7 +1947,7 @@ async function submitAskPage(req, res, ask, answeredVia) {
       if (error.code === 'ALREADY_PARKED' || error.code === 'ALREADY_OPEN') {
         return sendJson(res, 409, { error: error.message, code: error.code, ticket: error.ticket })
       }
-      if (['ALEX_RESOLVES', 'HUMAN_ONLY', 'STALE_REVISION', 'RELAY_NO_SECRETS', 'WHOLE_ASK_ONLY', 'PAGE_NO_FIELD_BOUNCE', 'NOTE_MEANS_CHANGE', 'INVALID_VERDICT', 'RECEIPT_NOT_ALLOWED', 'PAY_NOT_ALLOWED'].includes(error.code)) return sendJson(res, error.status || (error.code === 'PAY_NOT_ALLOWED' || error.code === 'RECEIPT_NOT_ALLOWED' ? 409 : 400), { error: error.message, code: error.code, ...(error.details || {}) })
+      if (['ALEX_RESOLVES', 'HUMAN_ONLY', 'STALE_REVISION', 'RELAY_NO_SECRETS', 'WHOLE_ASK_ONLY', 'PAGE_NO_FIELD_BOUNCE', 'NOTE_MEANS_CHANGE', 'INVALID_VERDICT', 'RECEIPT_NOT_ALLOWED', 'PAY_NOT_ALLOWED', 'INVALID_SUBSCRIPTION'].includes(error.code)) return sendJson(res, error.status || (error.code === 'PAY_NOT_ALLOWED' || error.code === 'RECEIPT_NOT_ALLOWED' ? 409 : 400), { error: error.message, code: error.code, ...(error.details || {}) })
       if (error.code === 'ASK_NOT_OPEN') {
         return sendJson(res, 409, { error: error.message, code: error.code, status: error.askStatus })
       }
@@ -2048,10 +2130,11 @@ async function submitAskPage(req, res, ask, answeredVia) {
     askClients.clear()
     await new Promise((resolve) => server.close(resolve))
     await Promise.all([...ticketTails.values()])
+    await flushPushNotifications()
     store.close()
   }
 
-  return { server, port: actualPort, close, sweep }
+  return { server, port: actualPort, close, sweep, flushPushNotifications, vapidKeys }
 }
 
 /**

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, ApiError, BASE, FinishedError, getSession, logout, NetworkError, VIEWER, type SessionInfo } from './lib/api'
+import { isSubscribed, pushSupport, subscribeToPush, unsubscribeFromPush, type PushState } from './lib/push'
 import { LoginWall } from './LoginWall'
 import { clearLocal } from './lib/drafts'
 import { ago, askKind, groupOf, hideProducts, projectCounts, sortAsks, todayAsks, type Ask, type QueueData } from './deck'
@@ -100,6 +101,50 @@ function AskList({ asks, products, hiddenProducts, toggleProduct, showAll, choos
     </main>
   )
 }
+/**
+ * Push opt-in (swarm-ziih8). Rendered only on the canonical page: a
+ * `/u/<token>` share link is a capability for one ask, and subscribing a
+ * phone from it would bind that phone's pushes to a link identity.
+ * Subscribing is button-only — nothing here runs on page load beyond
+ * reading whether this browser already holds a subscription.
+ */
+function PushButton() {
+  const [state, setState] = useState<PushState>({ kind: 'idle' })
+  const [subscribed, setSubscribed] = useState(false)
+  useEffect(() => {
+    let alive = true
+    void isSubscribed().then((value) => { if (alive) setSubscribed(value) })
+    return () => { alive = false }
+  }, [])
+  const support = pushSupport()
+  if (!support.supported) {
+    return <span className="push-note" title={support.reason}>push unavailable</span>
+  }
+  const busy = state.kind === 'working'
+  const onClick = () => {
+    if (busy) return
+    setState({ kind: 'working' })
+    void (subscribed ? unsubscribeFromPush() : subscribeToPush()).then((result) => {
+      setState(result)
+      if (result.kind === 'subscribed') setSubscribed(true)
+      if (result.kind === 'idle') setSubscribed(false)
+    })
+  }
+  const label = busy ? '…' : subscribed ? 'Push on' : 'Notify me'
+  const hint = state.kind === 'denied' || state.kind === 'error' || state.kind === 'unavailable' || state.kind === 'unsupported'
+    ? state.reason
+    : subscribed ? 'Tap to stop push notifications for new asks'
+    : 'Get a phone notification when a new ask arrives'
+  return (
+    <span className="push-control">
+      <button className="text-button push-button" type="button" disabled={busy} onClick={onClick}
+        aria-pressed={subscribed} title={hint}>{label}</button>
+      {(state.kind === 'denied' || state.kind === 'error' || state.kind === 'unavailable') &&
+        <span className="push-note" role="status">{state.reason}</span>}
+    </span>
+  )
+}
+
 export default function App() {
   const [data, setData] = useState<QueueData | null>(null)
   const [error, setError] = useState('')
@@ -426,6 +471,7 @@ export default function App() {
             {asks.length} waiting{hiddenCount > 0 && ` · ${hiddenCount} hidden`}
           </span>
           {viewer && <span className="viewer" title={viewer.login}>{viewer.name || viewer.login}</span>}
+          {viewer && <PushButton />}
           {viewer && !BASE && <button className="text-button sign-out" type="button"
             onClick={() => { void logout().finally(() => setSession({ configured: true, authenticated: false, viewer: null })) }}>Sign out</button>}
           {viewer && !BASE && !finished && <TalkButton active={voiceState?.name === 'connecting' || voiceState?.name === 'listening' || voiceState?.name === 'speaking'} onClick={() => startCall()} />}

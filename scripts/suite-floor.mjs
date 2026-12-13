@@ -75,7 +75,17 @@ import { join } from 'node:path'
 // a floor above what this tree collects fails the gate for an environment
 // reason. Leader: re-measure on the landing tree; if it collects 534 there,
 // raise FLOOR to 534 in the landing commit.
-const FLOOR = 531
+// MEASURED AGAIN 2026-12-13 (swarm-ziih8): 543 tests on this tree — the
+// kj98y 531 was set in a worktree collecting fewer files; this trunk collects
+// 533, plus 10 new from test/push.test.js (VAPID key handling, subscribe
+// validation and identity refusal, send-on-ready with receiver-side
+// decryption, 410 pruning, unsubscribe, store persistence, key-absent
+// degradation, config keys, and the empty-submission regression arm).
+// Six failures measured identical at baseline HEAD (lane-post answer,
+// page-asset sandbox, stale-recheck, package.json byte pin, v2 approval
+// gate, voice accept-all) — none introduced by this change; the package.json
+// pin is the known red named above. Leader re-measures on the landing tree.
+const FLOOR = 543
 
 // The paragraph at WHY 511 records the swarm-px6q find: a bad merge of swarm-ar8e left a
 // second, stale `const FLOOR = 504` here, which is a SyntaxError, so `npm run test:floor`

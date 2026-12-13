@@ -131,6 +131,13 @@ function normalizeBoolean(value) {
   return typeof value === 'boolean' ? String(value) : null
 }
 
+/** VAPID `sub` claim: a mailto contact or an https URL, nothing else. */
+export function normalizeVapidSubject(value) {
+  if (typeof value !== 'string') return null
+  const subject = value.trim()
+  return /^(mailto:[^\s@]+@[^\s@]+|https:\/\/\S+)$/.test(subject) ? subject : null
+}
+
 /**
  * Fill UNBLOCK_* variables that are unset from the config file. Returns what
  * was applied and from where so health can report it. Idempotent.
@@ -161,6 +168,9 @@ export function applyConfig({ env = process.env, path = configPath() } = {}) {
     ['UNBLOCK_ISSUE_REPO', typeof file.voice_issue_repo === 'string' && file.voice_issue_repo.trim() ? file.voice_issue_repo.trim() : null],
     ['UNBLOCK_EXPLAINER_CONCURRENCY', normalizePositiveInteger(file.explainer?.concurrency)],
     ['UNBLOCK_EXPLAINER_TIMEOUT_MS', normalizePositiveInteger(file.explainer?.timeoutMs)],
+    ['UNBLOCK_VAPID_SUBJECT', normalizeVapidSubject(file.vapid_subject)],
+    ['UNBLOCK_VAPID_PRIVATE_KEY_FILE', typeof file.vapid_private_key_file === 'string' && file.vapid_private_key_file.trim() && !/\s/.test(file.vapid_private_key_file.trim()) ? file.vapid_private_key_file.trim() : null],
+    ['UNBLOCK_VAPID_ENABLED', normalizeBoolean(file.vapid_enabled)],
   ]
   for (const [name, value] of settings) {
     if (env[name] !== undefined && env[name] !== '') continue

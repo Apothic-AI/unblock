@@ -235,6 +235,20 @@ export class Store {
         delivered_at TEXT
       );
       CREATE INDEX IF NOT EXISTS scope_notes_slug_idx ON scope_notes(slug, id);
+
+      -- Web Push subscriptions (swarm-ziih8). One row per (identity,
+      -- endpoint): re-subscribing the same phone replaces its keys rather
+      -- than stacking duplicates. Endpoint and keys are stored verbatim
+      -- because the daemon must POST to exactly this endpoint with exactly
+      -- these keys; they are capabilities, so the queue.db 0600 discipline
+      -- above is the protection, and they are never echoed to a client.
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        identity   TEXT NOT NULL,
+        endpoint   TEXT NOT NULL,
+        keys_json  TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (identity, endpoint)
+      );
       CREATE TABLE IF NOT EXISTS scope_note_targets (
         note_id INTEGER NOT NULL REFERENCES scope_notes(id),
         pane TEXT NOT NULL,
@@ -297,6 +311,38 @@ export class Store {
 
   close() {
     this.#db.close()
+  }
+
+  // ------------------------------------------------------- push subscriptions
+
+  savePushSubscription(identity, { endpoint, keys }) {
+    this.#db.prepare(`INSERT INTO push_subscriptions (identity, endpoint, keys_json, created_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(identity, endpoint) DO UPDATE SET keys_json = excluded.keys_json`)
+      .run(identity, endpoint, JSON.stringify(keys), nowMs())
+  }
+
+  pushSubscriptionsFor(identity) {
+    return this.#db.prepare('SELECT endpoint, keys_json FROM push_subscriptions WHERE identity = ? ORDER BY created_at')
+      .all(identity)
+      .map((row) => ({ endpoint: row.endpoint, keys: JSON.parse(row.keys_json) }))
+  }
+
+  pushSubscriptions() {
+    return this.#db.prepare('SELECT endpoint, keys_json FROM push_subscriptions ORDER BY created_at')
+      .all()
+      .map((row) => ({ endpoint: row.endpoint, keys: JSON.parse(row.keys_json) }))
+  }
+
+  deletePushSubscription(identity, endpoint) {
+    return this.#db.prepare('DELETE FROM push_subscriptions WHERE identity = ? AND endpoint = ?')
+      .run(identity, endpoint).changes > 0
+  }
+
+  /** Prune by endpoint alone — the 410 path, where the push service is the authority. */
+  deletePushSubscriptionByEndpoint(endpoint) {
+    return this.#db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?')
+      .run(endpoint).changes > 0
   }
 
   // ----------------------------------------------------------- scope notes
