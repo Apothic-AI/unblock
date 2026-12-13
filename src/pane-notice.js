@@ -4,7 +4,8 @@ import { openSync, closeSync, statSync, unlinkSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir, hostname } from 'node:os'
 import { validScopeHost } from './scope-doc.js'
-import { deliverNotice, noticeRecipient } from './rooms-notice.js'
+import { deliverNotice, noticeRecipient, roomsRoot } from './rooms-notice.js'
+import { readFileSync, readdirSync } from 'node:fs'
 
 export function promptPane(args) {
   return new Promise((resolve, reject) => {
@@ -167,4 +168,50 @@ export function scopePostCommand(bin, args, host) {
   const bulletinHome = process.env.UNBLOCK_REMOTE_BULLETIN_HOME
   const prefix = bulletinHome ? `env LANE_BULLETIN_HOME=${quote(bulletinHome)} ` : ''
   return { bin: 'ssh', args: ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', host, prefix + '"$HOME/.local/bin/lane-post" ' + args.map(quote).join(' ')] }
+}
+
+/** Registry entries (pi-rooms) with liveness by pid. */
+function registryEntries() {
+  try {
+    return readdirSync(join(roomsRoot(), 'registry')).filter((f) => f.endsWith('.json')).flatMap((f) => {
+      try { return [JSON.parse(readFileSync(join(roomsRoot(), 'registry', f), 'utf8'))] } catch { return [] }
+    })
+  } catch { return [] }
+}
+function alive(entry) {
+  if (!entry?.pid) return false
+  try { process.kill(entry.pid, 0); return true } catch { return false }
+}
+
+/**
+ * Tom, 2026-12-13: if the filing lane is gone, deliver to its leader; if
+ * both are gone, to Overlord. Leader = the *-leader lane registered in the
+ * same herdr workspace as the filing pane. A live lane gets a pane prompt
+ * when idle, else its pi-rooms inbox; a gone lane is skipped, not waited on.
+ * Overlord is the last resort and gets the inbox even if not currently live.
+ */
+export async function answerNoticeChain(ask) {
+  const entries = registryEntries()
+  const byName = new Map(entries.map((e) => [e.name, e]))
+  const lane = ask?.origin?.lane_name
+  const workspaceId = String(ask?.origin?.pane_id || '').split(String.fromCharCode(58))[0]
+  const leader = entries.find((e) => e.workspaceId === workspaceId && /-leader$/.test(e.name || ''))
+  const candidates = []
+  for (const name of [lane, leader?.name, 'overlord']) {
+    if (name && !candidates.includes(name)) candidates.push(name)
+  }
+  for (const name of candidates) {
+    const entry = byName.get(name)
+    const isLast = name === 'overlord'
+    if (!isLast && entry && !alive(entry)) continue
+    if (!isLast && !entry) continue // unregistered = gone, escalate
+    if (entry && alive(entry) && entry.paneId) {
+      const outcome = await guardedAnswerNotice(entry.paneId, ask.ticket)
+      if (outcome === 'sent') return { outcome: 'sent', to: name, via: 'pane' }
+      if (outcome === 'missing' && !isLast) continue
+    }
+    const outcome = deliverNotice({ to: name, topic: 'unblock-answer', text: originFinishedText(ask) })
+    if (outcome === 'sent') return { outcome: 'sent', to: name, via: 'inbox' }
+  }
+  return { outcome: 'no-recipient', to: null, via: null }
 }

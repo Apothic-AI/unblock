@@ -2,7 +2,7 @@ import { createHttpHandler } from './mcp.js'
 import { processStarts, sameProcess, verifiedOrigin, hasVerifiedPid } from './origin-process.js'
 import http from 'node:http'
 import { execFile } from 'node:child_process'
-import { guardedAnswerNotice, recheckNotice, originFinishedNotice } from './pane-notice.js'
+import { guardedAnswerNotice, recheckNotice, originFinishedNotice, answerNoticeChain } from './pane-notice.js'
 import { createScopeRoutes } from './scope.js'
 import { ASSET_ID } from './scope-assets.js'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
@@ -749,12 +749,8 @@ function scrubFieldBounce(raw) {
     // nobody was told. Now: prompt the filing pane if idle, else drop the
     // notice in its pi-rooms inbox. routed_at prevents repeats; sweep retries.
     if (ask.status !== 'answered' || ask.routed_at) return ask
-    if (ask.origin?.pane_id) {
-      const outcome = await guardedAnswerNotice(ask.origin.pane_id, ask.ticket)
-      if (outcome === 'sent') { const d = store.markDelivered(ask.ticket, ask.origin.pane_id); emitAsk(d, d.status); emitQueue(); return d }
-    }
-    const outcome = await originFinishedNotice(ask)
-    if (outcome === 'sent') { const d = store.markDelivered(ask.ticket, ask.origin?.pane_id); emitAsk(d, d.status); emitQueue(); return d }
+    const { outcome, to } = await answerNoticeChain(ask)
+    if (outcome === 'sent') { const d = store.markDelivered(ask.ticket, to); emitAsk(d, d.status); emitQueue(); return d }
     if (outcome === 'no-recipient' && ask.delivery !== 'none') {
       const u = store.markUndelivered(ask.ticket, 'no_recipient')
       console.error()
