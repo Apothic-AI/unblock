@@ -348,9 +348,7 @@ export function SoloCard({ ask, onFinished, onReload, queueSend, recovery, voice
     }
   }, [ask.revision, ask.ticket, approvalKind])
   const unanswered = ask.fields.filter((field) => !(field.name in (ask.answers || {})))
-  const hardMissing = unanswered.filter(
-    (field) => field.must_decide && !(field.name in bounced) && isMissing(values[field.name]),
-  )
+  const hardMissing: typeof unanswered = [] // no field is required to fill (Tom, 2026-12-12)
   const detected = ask.origin.detected === true
   const isBusy = state === 'sending' || state === 'done'
   const answered = ask.status === 'answered'

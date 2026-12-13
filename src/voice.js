@@ -224,8 +224,6 @@ export function createVoiceSession(deps) {
       if (item.context) field_context[name] = String(item.context)
     }
     for (const field of fields) {
-      if (field.must_decide && !(field.name in values)) return { error: `You need to decide ${clean(field.label || field.name)} yourself.` }
-      if (field.required && isMissing(values[field.name])) return { error: `Still need ${clean(field.label || field.name)}.` }
       if (!(field.name in values)) values[field.name] = null
     }
     return { body: { ticket: ask.ticket, revision: ask.revision, values, reply: '', field_context, field_bounce: {} } }

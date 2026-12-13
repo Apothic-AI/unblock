@@ -582,7 +582,7 @@ export class Store {
       title: row.title,
       why: row.why,
       html: row.html ?? undefined,
-      fields: JSON.parse(row.fields_json),
+      fields: JSON.parse(row.fields_json).map((f) => ({ ...f, required: false })), // existing asks: no field required to fill
       steps: JSON.parse(row.steps_json),
       links: JSON.parse(row.links_json),
       tried: JSON.parse(row.tried_json),

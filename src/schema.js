@@ -53,14 +53,14 @@ const choices = (values) => values.map(([value, label]) => ({ value, label }))
 function approvalFields(purpose) {
   const permission = purpose === 'permission'
   if (permission) return [
-    { name: 'verdict', type: 'choice', label: 'Allow this?', required: true, must_decide: true,
+    { name: 'verdict', type: 'choice', label: 'Allow this?', required: false, must_decide: true,
       choices: choices([['allow_once', 'Allow once'], ['deny', 'Deny']]) },
     { name: 'note', type: 'text', label: 'Note to the agent', required: false },
   ]
   const consent = purpose === 'consent'
   const message = purpose === 'message'
   return [
-    { name: 'verdict', type: 'choice', label: consent ? 'Your call' : message ? 'Send it?' : 'Pay this?', required: true, must_decide: true,
+    { name: 'verdict', type: 'choice', label: consent ? 'Your call' : message ? 'Send it?' : 'Pay this?', required: false, must_decide: true,
       choices: choices(consent ? [['approve', 'Approve: do it for me'], ['self', "I'll do it myself"], ['no', 'No']] :
         message ? [['approve', 'Approve and send'], ['no', 'No']] : [['approve', 'Approve payment'], ['no', 'No']]) },
     message ? { name: 'edited_text', type: 'text', multiline: true, label: 'Your edit', required: false } :
@@ -235,7 +235,7 @@ function validateField(raw, index, seen, purpose = 'blocker') {
     name,
     type,
     label: plainWords(str(raw.label ?? name, `${path}.label`, { max: 120 }), `${path}.label`),
-    required: raw.required === undefined ? true : Boolean(raw.required),
+    required: false, // Tom 2026-12-12: no field is required to fill; fields must be available, answering is his choice
     help: optionalStr(raw.help, `${path}.help`, { max: 600 }),
     url: optionalStr(raw.url, `${path}.url`, { max: 2000 }),
   }
@@ -285,7 +285,6 @@ function validateField(raw, index, seen, purpose = 'blocker') {
   }
 
   if (type === 'confirm') {
-    field.required = true // "I did the thing" is meaningless as an optional field
   }
 
   if (purpose === 'question' && !['choice', 'text'].includes(type)) {
@@ -861,21 +860,10 @@ export function matchesProfile(origin, activeProfile) {
   return profiles.includes(activeProfile)
 }
 
-/** An answer set is complete when every required field has a value. */
+/** No field is required to fill (Tom, 2026-12-12): an answer set is never missing anything. */
 export function missingRequired(ask, answers = {}) {
-  return ask.fields
-    .filter((f) => f.required)
-    .filter((f) => {
-      const v = answers[f.name]
-      // undefined = never answered. null = the human explicitly chose not to
-      // answer this one — a real response, so it does not hold the ask open.
-      if (v === undefined) return true
-      if (v === null) return false
-      if (typeof v === 'string') return v.trim() === ''
-      if (Array.isArray(v)) return v.length === 0
-      return false
-    })
-    .map((f) => f.name)
+  void ask; void answers
+  return []
 }
 
 export { ValidationError }

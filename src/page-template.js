@@ -97,8 +97,8 @@ export function renderPageTemplate({ title = 'A question from your agent', why =
     <label for="answer">Your answer</label>
     <textarea id="answer" name="answer" class="answer${secret ? ' secret' : ''}" autocomplete="off" spellcheck="false" placeholder="Type your answer here"></textarea>
 
-    <label for="notes">Additional notes (required)</label>
-    <textarea id="notes" name="notes" required placeholder="What your agent should know"></textarea>
+    <label for="notes">Additional notes</label>
+    <textarea id="notes" name="notes" placeholder="What your agent should know"></textarea>
 
     <label for="attachment">Attach a file (optional)</label>
     <input id="attachment" type="file" name="attachment">

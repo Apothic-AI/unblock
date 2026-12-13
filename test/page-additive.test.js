@@ -31,11 +31,12 @@ test('a page is filed as a draft and becomes open when marked ready', () => {
   } finally { store.close(); cleanup() }
 })
 
-test('the starter page is dark and carries a required notes box', () => {
+test('the starter page is dark and carries an always-available notes box', () => {
   const html = renderPageTemplate({ title: 'Pick', why: 'Two plans.', ticket: 'ub_test' })
   assert.match(html, /color-scheme: dark/)
   assert.match(html, /#0d1117/)
-  assert.match(html, /<textarea id="notes" name="notes" required/)
+  assert.doesNotMatch(html, /<textarea id="notes" name="notes" required/)
+  assert.match(html, /Additional notes</)
 })
 
 test('an empty submission is refused, and that is the only content rule', () => {
