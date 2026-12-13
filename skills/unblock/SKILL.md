@@ -212,7 +212,7 @@ daemon refuses a filing that carries `kind` or `fields`. The page IS the
 question — a form of your own design, formatted context, an image, a chart, a
 link out, an embedded artefact, or a single question with an answer that deserves
 the room. Nothing in the submission is judged: whatever the page posts is the
-answer, and the starter page's notes box is the only required part of it.
+answer. NO field is ever required for the human to fill — he answers however he wants, any subset or none. The additional-notes box must always be AVAILABLE on the page, never mandatory; never add required attributes or submit-blocking validation to any field.
 
 You do not pass HTML: the tool creates a directory for the ticket and returns its
 path, you write the page there, and the human answers on it. `unblock_park`

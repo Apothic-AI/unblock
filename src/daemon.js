@@ -982,7 +982,13 @@ function serveAskPageHtml(res, ask) {
       'text/html; charset=utf-8',
     )
   }
-  const body = readFileSync(file)
+  // Tom, 2026-12-12: no field is required to fill. Agent-authored pages
+  // baked the old required notes box in, so strip required attributes and
+  // disable native validation at serve time — a page cannot reintroduce it.
+  const body = readFileSync(file, 'utf8')
+    .replace(/\srequired(?=[\s>\/]|$)/g, '')
+    .replace(/<form(?=[\s>])/gi, '<form novalidate')
+    .replace(/Additional notes \(required\)/g, 'Additional notes')
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': 'sandbox allow-forms allow-scripts',
@@ -1086,9 +1092,7 @@ async function submitAskPage(req, res, ask, answeredVia) {
   } catch (error) {
     return sendJson(res, error.status || 400, { error: error.message, code: error.code || 'BAD_SUBMISSION' })
   }
-  if (isEmptySubmission({ fields: parsed.fields, files: parsed.files })) {
-    return sendJson(res, 400, { error: 'the page is empty; write your answer or a note before sending', code: 'EMPTY_SUBMISSION' })
-  }
+  // Empty submission is still his answer (no field required to fill).
   const values = { ...parsed.fields }
   if (parsed.files.length) {
     values._attachments = parsed.files.map((file) => ({
