@@ -989,6 +989,9 @@ function serveAskPageHtml(res, ask) {
     .replace(/\srequired(?=[\s>\/]|$)/g, '')
     .replace(/<form(?=[\s>])/gi, '<form novalidate')
     .replace(/Additional notes \(required\)/g, 'Additional notes')
+    // Belt and braces against JS validation in agent pages: re-enable
+    // submit controls and drop required at runtime too.
+    .replace(/<\/body>/i, '<script>addEventListener("DOMContentLoaded",()=>{document.querySelectorAll("[required]").forEach(e=>e.removeAttribute("required"));document.querySelectorAll("button[type=submit],input[type=submit]").forEach(e=>e.disabled=false)})</script></body>')
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': 'sandbox allow-forms allow-scripts',
