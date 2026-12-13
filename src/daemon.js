@@ -1225,6 +1225,13 @@ async function submitAskPage(req, res, ask, answeredVia) {
       return sendJson(res, 403, { error: 'invalid origin' })
     }
     const url = new URL(req.url, `http://${HOST}:${actualPort}`)
+    // swarm-78h1l: one trailing slash is routing noise, not a different route.
+    // A form's relative action (`submit`) resolves with a slash on some
+    // browsers/WebViews, and every handler below matches exact pathnames, so
+    // `/api/asks/<t>/submit/` passed the origin gate and then 404'd. Strip a
+    // single trailing slash (never the root itself) before any routing sees
+    // the path, so gate and handlers agree on what was asked for.
+    if (url.pathname.length > 1 && url.pathname.endsWith('/')) url.pathname = url.pathname.slice(0, -1)
     const pathname = url.pathname
 
     if (relay) {

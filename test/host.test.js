@@ -201,17 +201,26 @@ test('Origin: loopback names pass on a loopback Host at the daemon port', async 
 //     the refusals that must survive are pinned in the same block.
 test('Origin: Android shapes — slash submit, null panel writes with identity, upper-case Host', async () => {
   const port = daemon.port
-  // (a) Trailing slash on the sandboxed submit surfaces: past the origin gate,
-  // the handler answers EMPTY_SUBMISSION for an empty body — never 403.
+  // (a) Trailing slash on the sandboxed submit surfaces: normalized before
+  // routing, so the slashed path reaches the SAME handlers as the unslashed
+  // one. The verdict pinned here is the handler's (400 EMPTY_SUBMISSION on
+  // an empty body), not merely past-the-gate — pre-routing-fix the slashed
+  // submit passed the origin gate and then 404'd in routeTicket.
+  const pageAsk = await createAsk({ kind: 'page', title: 'Slash submit', why: 'Why this page exists and what answering it decides.', tried: ['Checked the CLI and API; neither can contact the owner directly.'], only_you: 'judgment', purpose: 'decision', project: 'checkout' })
+  await raw(`/api/asks/${pageAsk.ticket}/update`, { method: 'POST', headers: authed(), body: { ready: true } })
   for (const suffix of ['submit/', 'page/', 'page.html/']) {
-    const { status, json } = await raw(`/api/asks/ub_test/${suffix}`, {
+    const { status, json } = await raw(`/api/asks/${pageAsk.ticket}/${suffix}`, {
       method: 'POST',
       headers: viaTailnet({ Origin: 'null', 'Content-Type': 'application/json' }),
       body: {},
     })
-    assert.notEqual(status, 403, `POST /api/asks/ub_test${suffix} Origin null: ${JSON.stringify(json)}`)
-    assert.notEqual(json?.error, 'invalid origin', `POST /api/asks/ub_test${suffix} Origin null`)
+    assert.equal(status, 400, `POST /api/asks/<page>/${suffix} Origin null: ${JSON.stringify(json)}`)
+    assert.equal(json?.code, 'EMPTY_SUBMISSION', `POST /api/asks/<page>/${suffix} Origin null`)
   }
+  // Slashed panel writes route identically: 400 ticket-required, never 403/404.
+  const slashedAnswer = await raw('/api/answer/', { method: 'POST', headers: viaTailnet({ Origin: 'null' }), body: {} })
+  assert.equal(slashedAnswer.status, 400)
+  assert.equal(slashedAnswer.json.error, 'ticket is required')
   // (b) Opaque origin on panel writes WITH a proved human identity passes the
   // gate: /api/answer answers 400 ticket-required (the handler verdict),
   // /api/draft and /api/client-log proceed past the gate.

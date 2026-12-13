@@ -1048,3 +1048,11 @@ append an entry after landing a change. A few lines per entry, not an essay.
 - **If reverted:** trailing-slash submits and opaque-origin panel writes with a proved identity
   return to 403 `invalid origin`, and an upper-case Host returns to 403 `invalid host` — the three
   Android shapes above, restored.
+- **Addendum (leader review, same tranche):** the gate fix alone left the slashed submit path
+  passing the origin gate and then 404ing in `routeTicket` (exact match). `handle()` now strips
+  ONE trailing slash from `url.pathname` before any routing (never the root), so gate and handlers
+  agree. Measured three-state against the strengthened `host.test.js` arms (which now pin the
+  handler verdict 400 EMPTY_SUBMISSION on a real filed page ask, not merely past-the-gate):
+  pre-fix daemon 6 pass / 1 fail; gate-only daemon (780284ccb) 6 pass / 1 fail with
+  `expected 400, actual 404` on the slashed submit; fixed daemon 7/7. Full suite unchanged:
+  tests 526, pass 518, fail 5, skipped 3.
