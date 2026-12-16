@@ -85,7 +85,12 @@ import { join } from 'node:path'
 // page-asset sandbox, stale-recheck, package.json byte pin, v2 approval
 // gate, voice accept-all) — none introduced by this change; the package.json
 // pin is the known red named above. Leader re-measures on the landing tree.
-const FLOOR = 543
+// MEASURED AGAIN 2026-12-16 (swarm-1l8xs): 544 tests on this tree — the
+// 543 above plus 1 net-new block in test/ask-auto-remove.test.js pinning
+// that a suspended-then-finished origin never cancels its ask (the done-
+// scenario block was rewritten in place, not added). Leader re-measures
+// on the landing tree.
+const FLOOR = 544
 
 // The paragraph at WHY 511 records the swarm-px6q find: a bad merge of swarm-ar8e left a
 // second, stale `const FLOOR = 504` here, which is a SyntaxError, so `npm run test:floor`

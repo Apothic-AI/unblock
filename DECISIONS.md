@@ -1156,3 +1156,120 @@ append an entry after landing a change. A few lines per entry, not an essay.
   next migration leaves in place harmlessly. Asks, answers and the Dec 13
   no-required-fields rule are unaffected either way. Real delivery to Tom's phone
   is CANNOT MEASURE from a worktree — it is the leader's live-verify leg.
+
+### 2026-12-16 — Open asks survive their filing origin (swarm-1l8xs)
+
+- **Problem:** Dingaling (operator-facing) asks were cancelled with
+  `close_reason='origin_finished'` when the filing lane was idle-suspended
+  by rez, even though a filed ask is operator-queue work that must outlive
+  any single lane turn.
+- **Root cause (evidence):** the lifecycle sweep in `src/daemon.js` (old
+  line 1995) computed, for every open ask with a verified origin,
+  `starts !== null && hasVerifiedPid(ask.origin) && !sameProcess(pid,
+  pid_start, starts) ? 'origin_finished' : await deadReference(ask)` and
+  then `store.autoClose(ticket, reason)`. `hasVerifiedPid`
+  (`src/origin-process.js:63`) requires `pid_verified===true`, a pane_id,
+  an integer pid > 1 and a string `pid_start`; `verifiedOrigin`
+  (origin-process.js:44-60) records `pid`/`pid_start` (from `ps
+  -o lstart=`) only after proving the pid is a foreground agent of the
+  named pane. `sameProcess` (origin-process.js:95-98) is
+  `kill(pid,0)` succeeds AND the current `ps` start time still equals
+  the recorded one. rez suspend does not SIGSTOP the lane: it stops the
+  pane's processes and starts a keeper holding the pty
+  (yellowstone `src/apps/rez/suspend.go`: `paneSignal` /
+  `waitForExit(before.pids)`, then `startKeeper`), so the filed pid
+  vanishes from `ps` (or is reused with a new start time) — exactly the
+  "finished" signal the sweep keyed on. Idle, retire and session end all
+  reach the same state. The defect is conceptual, not a pid-reuse bug:
+  pid liveness was used as ask liveness, but a filed ask has no waiting
+  process; the operator queue is its owner.
+- **Other auto-close callers checked:** `store.autoClose` has exactly one
+  production caller (the sweep line above, now the `deadReference`
+  reasons `path_gone`/`link_closed`/`thread_resolved` only).
+  `store.sweepOne` expires open asks past their visible `expires_at`
+  (filed `ttl_seconds`) and orphans uncollected answered `park` asks —
+  both untouched. Explicit `POST /api/asks/:ticket/cancel`
+  (`store.cancel`, daemon.js:1704ff) is the operator/filer exit and is
+  unchanged, including its reason/actor recording (swarm-j545).
+  `routeFinished` (answered asks) never cancelled; it only routes the
+  answer, and still does. No other caller reads `origin.pane_id`/`pid`
+  to close an open ask.
+- **Change:** `src/daemon.js` sweep only. Deleted the
+  `origin_finished` arm: an open ask's sweep reason is now exactly
+  `await deadReference(ask)`. Removed the now-unused `processStarts`/
+  `sameProcess`/`hasVerifiedPid` imports from daemon.js.
+  `verifiedOrigin`/`hasVerifiedPid`/`sameProcess` stay exported in
+  `src/origin-process.js` (filing-time verification and keep-claims
+  still use `verifiedOrigin`; the helpers remain available and are not
+  deleted, to avoid churn outside the defect). The verified pid remains
+  recorded on the ask for routing (`answerNoticeChain`/`originFinishedNotice`)
+  and `keep` claims. No schema change, no migration.
+- **Rule for abandoned asks (named, not silent):** an open ask now closes
+  itself only when (a) a `deadReference` fires — its permission path is
+  gone, a referenced PR/issue merged/closed, or its scope thread resolved;
+  (b) its filed `ttl_seconds` expires (visible `expired` state via
+  `sweepOne`); or (c) someone explicitly cancels it (operator panel or
+  filer `unblock cancel`/`unblock_cancel`, recorded with reason and
+  actor). Failing those, the existing no-reply recheck still sets it aside
+  (`set_aside_reason='no_reply'`, status stays `open`, still findable via
+  `unblock list --aside` and the API) and the weekly decide-or-drop
+  demotion still applies. Nothing is silently kept forever without a
+  visible surface: aside/weekly states are the operator's decide-or-drop
+  list, and `keep` is the explicit rescue. Unrelated protections
+  untouched: wrong-Origin 403 for the web UI, kept/listed visibility.
+- **Why this approach:** the ask belongs to the operator queue, so origin
+  process death can no longer be an ask-lifecycle signal at all. Rejected:
+  (1) keep auto-cancelling only after a grace period / only when the pane
+  is gone — rez suspend keeps the pane (keeper holds it), retire removes
+  it, and a grace period still cancels asked-for work the operator has
+  not seen, just later; (2) treat SIGSTOP/sleeping pids as alive — rez
+  suspend kills the pid rather than stopping it, so there is nothing to
+  detect, and pid reuse would still false-positive; (3) restrict the
+  arm to `kind==='park'` — park and file/page are both operator-facing
+  once published, an answered park already orphans claimably, and a
+  kind split would reintroduce the same loss for file/page asks filed
+  from short-lived CLI processes (the original "done scenario");
+  (4) a DB schema flag (e.g. `durable=1`) — unnecessary: the rule is
+  uniform for every open ask, so it needs no per-row state.
+- **Tested (hermetic, scratch state only):** RED first in
+  `test/ask-auto-remove.test.js` — the "done scenario" short-lived-filer
+  test rewritten to assert the ask stays `open`, unclosed, listed in the
+  web queue / today's queue / `unblock list`, and counted by the queue
+  stream after the filer exits; plus a new arm: verified pi origin is
+  SIGSTOPped (suspended), SIGCONTed (resumed), then stopped for good
+  (finished/retired) with a sweep after each step — the ask stays open
+  throughout and listed, and an explicit `POST /cancel` with reason and
+  actor still cancels it. RED against pre-fix daemon: **8 pass / 3 fail**
+  (the two new durability arms — ask cancelled `origin_finished` — plus
+  the pre-existing "answer to an ask whose origin is gone goes to the
+  owner pane by lane-post" failure, test 10, which fails identically
+  before and after this change and is named in the baseline known reds).
+  GREEN on the touched suites (`node --test test/ask-auto-remove.test.js
+  test/cancel-reason.test.js`): **17 pass / 1 fail** — both new arms pass,
+  all `deadReference`, keep/claim, SSH, recheck and cancel-reason arms
+  pass; the single failure is that same pre-existing test 10. Suite floor
+  543 → 544 for the one net-new test block, measured on this tree.
+  `test/cancel-reason.test.js` still pins `store.autoClose(ticket,
+  'origin_finished')` as a store-level reason-recording contract — the
+  store method is unchanged; only the sweep caller that produced that
+  reason is removed.
+- **Synthetic-live-verify PLAN (leader-owned, NOT executed here):** after
+  leader lands/deploys this commit and restarts the live unblock service:
+  (1) from a suspendable lane, file a clearly-marked synthetic test ask
+  (e.g. title prefixed `SYNTHETIC TEST swarm-1l8xs — withdraw after
+  verify`); (2) record its ticket and confirm it is listed/open in the
+  operator queue; (3) idle/suspend that lane with rez (and, if safe,
+  retire it); (4) wait at least two sweep intervals and prove via the
+  live queue/API that the ask is still `open` with no
+  `close_reason='origin_finished'`; (5) withdraw it cleanly with an
+  explicit cancel naming the synthetic purpose; (6) record ticket,
+  timestamps and queue reads on swarm-1l8xs. Bead closes only after that
+  deployed + live-verified evidence exists.
+- **If reverted:** any open ask whose verified filer pid exits, is
+  stopped by rez suspend, is retired, or whose session ends is cancelled
+  `origin_finished` on the next sweep and disappears from `unblock list`
+  and the web queue — the Dingaling loss this entry fixes returns
+  verbatim, including for asks filed from short-lived CLI processes.
+  CANNOT MEASURE here: live rez suspend of a real Dingaling lane against
+  the deployed daemon — that is the leader's synthetic-live-verify leg
+  above, by design.

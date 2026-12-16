@@ -1,5 +1,5 @@
 import { createHttpHandler } from './mcp.js'
-import { processStarts, sameProcess, verifiedOrigin, hasVerifiedPid } from './origin-process.js'
+import { verifiedOrigin } from './origin-process.js'
 import http from 'node:http'
 import { execFile } from 'node:child_process'
 import { guardedAnswerNotice, recheckNotice, originFinishedNotice, answerNoticeChain } from './pane-notice.js'
@@ -1985,14 +1985,22 @@ async function submitAskPage(req, res, ask, answeredVia) {
   async function sweep() {
     let changed = false
     const lifecycle = store.list({ profile: '*', status: ['open', 'answered'] })
-    const starts = processStarts(lifecycle.filter((ask) => hasVerifiedPid(ask.origin)).map((ask) => ask.origin.pid))
     for (const candidate of lifecycle) {
       try {
         await withTicket(candidate.ticket, async () => {
           const ask = store.get(candidate.ticket)
-          if (ask?.status === 'answered') { await routeFinished(ask, starts); return }
+          if (ask?.status === 'answered') { await routeFinished(ask); return }
           if (ask?.status !== 'open') return
-          const reason = starts !== null && hasVerifiedPid(ask.origin) && !sameProcess(ask.origin.pid, ask.origin.pid_start, starts) ? 'origin_finished' : await deadReference(ask)
+          // swarm-1l8xs: an open ask belongs to the operator queue, not the
+          // filing session. The verified origin pid is recorded for routing
+          // and keep-claims, never as a lifecycle owner: a filer exiting, a
+          // lane going idle, rez suspend stopping the pane's processes under
+          // a keeper, rez retire, or session end must not cancel it. The
+          // honest exits left are deadReference (path_gone/link_closed/
+          // thread_resolved), an explicit cancel by operator/filer, the
+          // visible ttl expiry in sweepOne, and the no-reply set-aside below
+          // (still open and findable, never a cancellation).
+          const reason = await deadReference(ask)
           if (reason) {
             const closed = store.autoClose(ask.ticket, reason)
             if (closed) { changed = true; emitAsk(closed, closed.status) }

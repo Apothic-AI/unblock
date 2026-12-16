@@ -177,7 +177,7 @@ function queueEvents(base) {
   return { counts, stop: async () => { controller.abort(); await Promise.race([done, wait(2000)]) } }
 }
 
-test('done scenario: an ask filed from a short-lived process closes on the next sweep after it exits and leaves list and queue', async () => {
+test('done scenario: an ask filed from a short-lived process stays in the operator queue after it exits (swarm-1l8xs)', async () => {
   const { daemon, base } = await daemonWith({ UNBLOCK_SWEEP_MS: '200' })
   const events = queueEvents(base)
   // The filer runs `unblock file` through a shell, the way an agent's Bash tool does,
@@ -222,21 +222,71 @@ test('done scenario: an ask filed from a short-lived process closes on the next 
 
     filer.stdin.end()
     await exited
-    const closed = await until(async () => (await get(base, ticket)).status !== 'open', 3000)
-    assert.ok(closed, 'the ask closes on the interval sweep after its filer exits (UNBLOCK_SWEEP_MS)')
+    // swarm-1l8xs: the ask belongs to the operator queue, not the filing
+    // session. A short-lived filer exiting (a lane turn ending, rez suspend
+    // stopping the pane's processes, rez retire) must NOT cancel it. It
+    // survives sweep after sweep until the operator/filer closes it, a
+    // deadReference fires, or its visible ttl expires.
+    await wait(700)
     const ask = await get(base, ticket)
-    assert.equal(ask.status, 'cancelled')
-    assert.equal(ask.close_reason, 'origin_finished')
-    assert.ok(ask.closed_at)
-    assert.ok(!tickets(await webQueue(base)).includes(ticket), 'gone from the web queue API')
-    assert.ok(!tickets(qm.todayAsks(await webQueue(base))).includes(ticket))
-    assert.ok(!tickets(await cliList()).includes(ticket), 'gone from `unblock list`')
-    assert.ok(await until(() => events.counts.at(-1) === 0, 1000), `the queue stream drops it at once: ${JSON.stringify(events.counts)}`)
+    assert.equal(ask.status, 'open', 'a finished filer does not cancel its ask')
+    assert.equal(ask.close_reason, undefined, 'no origin_finished cancellation is recorded')
+    assert.ok(!ask.closed_at, 'the ask was never closed')
+    assert.ok(tickets(await webQueue(base)).includes(ticket), 'still in the web queue API')
+    assert.ok(tickets(qm.todayAsks(await webQueue(base))).includes(ticket), 'still in today\'s queue')
+    assert.ok(tickets(await cliList()).includes(ticket), 'still in `unblock list`')
     assert.ok(events.counts.includes(1), 'the stream counted it while it was open')
-    assert.equal(postsTo('w5H:p6').length, 0, 'closing a finished origin\'s ask tells nobody')
+    assert.equal(events.counts.at(-1), 1, 'the queue stream never drops it')
+    assert.equal(postsTo('w5H:p6').length, 0, 'a surviving ask sends no notice')
   } finally {
     if (filer.exitCode === null) { filer.stdin.end(); await exited }
     await events.stop()
+    await daemon.close()
+  }
+})
+
+test('a suspended then finished origin never cancels its ask; explicit cancel still does (swarm-1l8xs)', async () => {
+  const { daemon, base } = await daemonWith({})
+  const seat = sleeper()
+  paneMember('w5H:pRez', seat.pid)
+  try {
+    const ask = await file(base, decision('Choose the rez report title'), {
+      agent: 'pi', pane_id: 'w5H:pRez', pid: seat.pid,
+    })
+    assert.equal(ask.origin.pid_verified, true, 'the fixture origin is a verified pane agent')
+    assert.equal(ask.origin.pid, seat.pid)
+    // rez suspend stops the lane's processes (a keeper holds the pane);
+    // a stopped pid is still the same process, so a sweep leaves it open.
+    process.kill(seat.pid, 'SIGSTOP')
+    await wait(100)
+    await daemon.sweep()
+    assert.equal((await get(base, ask.ticket)).status, 'open', 'a suspended (SIGSTOP) origin keeps its ask')
+    process.kill(seat.pid, 'SIGCONT')
+    await wait(100)
+    await daemon.sweep()
+    assert.equal((await get(base, ask.ticket)).status, 'open', 'a resumed origin keeps its ask')
+    // The origin then finishes entirely (retire / session end): the ask is
+    // operator-queue work and survives it, listed and open.
+    await seat.stop()
+    await daemon.sweep()
+    await daemon.sweep()
+    const survived = await get(base, ask.ticket)
+    assert.equal(survived.status, 'open', 'a finished origin does not cancel its ask')
+    assert.equal(survived.close_reason, undefined, 'no origin_finished cancellation is recorded')
+    assert.ok(tickets(await webQueue(base)).includes(ask.ticket), 'still listed in the web queue')
+    assert.ok(tickets(qm.todayAsks(await webQueue(base))).includes(ask.ticket), "still in today's queue")
+    // The honest path for a genuinely abandoned ask stays: an explicit
+    // close by the filer/operator, recorded with reason and actor.
+    const cancelled = await json(base, `/api/asks/${ask.ticket}/cancel`, {
+      method: 'POST', body: JSON.stringify({ note: 'withdrawn by filer (test)', actor: 'test-filer' }),
+    })
+    assert.equal(cancelled.response.status, 200, JSON.stringify(cancelled.body))
+    assert.equal(cancelled.body.ask.status, 'cancelled')
+    assert.equal(cancelled.body.ask.close_reason, 'withdrawn by filer (test)')
+    assert.equal(cancelled.body.ask.closed_by, 'test-filer')
+  } finally {
+    try { process.kill(seat.pid, 'SIGCONT') } catch { /* already exited */ }
+    await seat.stop().catch(() => {})
     await daemon.close()
   }
 })
